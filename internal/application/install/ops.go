@@ -495,15 +495,15 @@ func (s *Service) restoreBackupRef(backupRef, target string) error {
 
 // OperationView 是 operation 的视图。
 type OperationView struct {
-	ID            string `json:"id"`
-	Type          string `json:"operation_type"`
-	Status        string `json:"status"`
-	StartedAt     string `json:"started_at"`
-	FinishedAt    string `json:"finished_at,omitempty"`
-	ErrorCode     string `json:"error_code,omitempty"`
-	JournalPath   string `json:"journal_path"`
-	StepCount     int    `json:"step_count"`
-	LastState     string `json:"last_state,omitempty"`
+	ID          string `json:"id"`
+	Type        string `json:"operation_type"`
+	Status      string `json:"status"`
+	StartedAt   string `json:"started_at"`
+	FinishedAt  string `json:"finished_at,omitempty"`
+	ErrorCode   string `json:"error_code,omitempty"`
+	JournalPath string `json:"journal_path"`
+	StepCount   int    `json:"step_count"`
+	LastState   string `json:"last_state,omitempty"`
 }
 
 // ListOperations 列出全部操作（按开始时间倒序）。

@@ -22,19 +22,19 @@ func IgnoreDirs() []string {
 
 // ScannedAsset 是扫描到的一个资产候选。
 type ScannedAsset struct {
-	Dir           string
-	Manifest      *Manifest
-	ManifestPath  string
-	ContentHash   string
-	ManifestHash  string
-	Warnings      []string
+	Dir          string
+	Manifest     *Manifest
+	ManifestPath string
+	ContentHash  string
+	ManifestHash string
+	Warnings     []string
 }
 
 // ScanResult 是一次扫描的结果。
 type ScanResult struct {
-	Assets        []ScannedAsset
-	Invalid       []InvalidAsset // 单个 Manifest 校验失败，不拖垮整仓（03 §8.1）
-	SkippedProject []string      // kind: project 的文件被跳过
+	Assets         []ScannedAsset
+	Invalid        []InvalidAsset // 单个 Manifest 校验失败，不拖垮整仓（03 §8.1）
+	SkippedProject []string       // kind: project 的文件被跳过
 }
 
 // InvalidAsset 是一条校验失败记录。

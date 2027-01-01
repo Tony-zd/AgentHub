@@ -16,16 +16,16 @@ import (
 type ExitCode int
 
 const (
-	ExitOK              ExitCode = 0
-	ExitGeneric         ExitCode = 1
-	ExitUsage           ExitCode = 2
-	ExitConfig          ExitCode = 3
-	ExitSource          ExitCode = 4
-	ExitAsset           ExitCode = 5
-	ExitInstall         ExitCode = 6
-	ExitEnvironment     ExitCode = 7
-	ExitSecurity        ExitCode = 8
-	ExitRecovery        ExitCode = 9
+	ExitOK          ExitCode = 0
+	ExitGeneric     ExitCode = 1
+	ExitUsage       ExitCode = 2
+	ExitConfig      ExitCode = 3
+	ExitSource      ExitCode = 4
+	ExitAsset       ExitCode = 5
+	ExitInstall     ExitCode = 6
+	ExitEnvironment ExitCode = 7
+	ExitSecurity    ExitCode = 8
+	ExitRecovery    ExitCode = 9
 )
 
 // Category 是错误码的类别名（用于输出与文档）。
@@ -48,38 +48,38 @@ type Code string
 
 // 错误码常量：与 08 §8 表格逐条对应。
 const (
-	CodeUsageInvalidArgument  Code = "USAGE_INVALID_ARGUMENT"
-	CodeUsageUnknownCommand   Code = "USAGE_UNKNOWN_COMMAND"
-	CodeConfigInvalid         Code = "CONFIG_INVALID"
-	CodeConfigSchemaUnsupport Code = "CONFIG_SCHEMA_UNSUPPORTED"
-	CodeDBMigrationFailed     Code = "DB_MIGRATION_FAILED"
-	CodeManifestKindInvalid   Code = "MANIFEST_KIND_INVALID"
-	CodeOverrideForbidden     Code = "OVERRIDE_FORBIDDEN_FIELD"
-	CodeURLContainsCred       Code = "URL_CONTAINS_CREDENTIALS"
-	CodeSourceSyncFailed      Code = "SOURCE_SYNC_FAILED"
-	CodeSourceUnreachable     Code = "SOURCE_UNREACHABLE"
-	CodeAssetSourceAmbiguous  Code = "ASSET_SOURCE_AMBIGUOUS"
-	CodeVersionImmutable      Code = "ASSET_VERSION_IMMUTABLE_VIOLATION"
-	CodeDependencyUnresolved  Code = "ASSET_DEPENDENCY_UNRESOLVED"
-	CodeTargetOwnedByOther    Code = "TARGET_PATH_OWNED_BY_OTHER_INSTALLATION"
-	CodePathCasefoldCollision Code = "PATH_CASEFOLD_COLLISION"
-	CodeInstallFailed         Code = "INSTALL_FAILED"
-	CodeRollbackFailed        Code = "ROLLBACK_FAILED"
-	CodeRollbackUnavail       Code = "ROLLBACK_SNAPSHOT_UNAVAILABLE"
+	CodeUsageInvalidArgument   Code = "USAGE_INVALID_ARGUMENT"
+	CodeUsageUnknownCommand    Code = "USAGE_UNKNOWN_COMMAND"
+	CodeConfigInvalid          Code = "CONFIG_INVALID"
+	CodeConfigSchemaUnsupport  Code = "CONFIG_SCHEMA_UNSUPPORTED"
+	CodeDBMigrationFailed      Code = "DB_MIGRATION_FAILED"
+	CodeManifestKindInvalid    Code = "MANIFEST_KIND_INVALID"
+	CodeOverrideForbidden      Code = "OVERRIDE_FORBIDDEN_FIELD"
+	CodeURLContainsCred        Code = "URL_CONTAINS_CREDENTIALS"
+	CodeSourceSyncFailed       Code = "SOURCE_SYNC_FAILED"
+	CodeSourceUnreachable      Code = "SOURCE_UNREACHABLE"
+	CodeAssetSourceAmbiguous   Code = "ASSET_SOURCE_AMBIGUOUS"
+	CodeVersionImmutable       Code = "ASSET_VERSION_IMMUTABLE_VIOLATION"
+	CodeDependencyUnresolved   Code = "ASSET_DEPENDENCY_UNRESOLVED"
+	CodeTargetOwnedByOther     Code = "TARGET_PATH_OWNED_BY_OTHER_INSTALLATION"
+	CodePathCasefoldCollision  Code = "PATH_CASEFOLD_COLLISION"
+	CodeInstallFailed          Code = "INSTALL_FAILED"
+	CodeRollbackFailed         Code = "ROLLBACK_FAILED"
+	CodeRollbackUnavail        Code = "ROLLBACK_SNAPSHOT_UNAVAILABLE"
 	CodeCrossVolumeUnsupported Code = "CROSS_VOLUME_UNSUPPORTED"
-	CodeTargetFileLocked      Code = "TARGET_FILE_LOCKED"
-	CodeTargetAccessDenied    Code = "TARGET_ACCESS_DENIED"
-	CodeEnvUnavailable        Code = "ENV_UNAVAILABLE"
-	CodeAgentVersionUnsupport Code = "AGENT_VERSION_UNSUPPORTED"
-	CodePathEscapeDetected    Code = "PATH_ESCAPE_DETECTED"
-	CodePathLongPath          Code = "PATH_UNSUPPORTED_LONG_PATH"
-	CodeSecurityBlocked       Code = "SECURITY_BLOCKED"
-	CodeExecuteAuthRequired   Code = "EXECUTE_AUTH_REQUIRED"
-	CodeRecoveryRequired      Code = "RECOVERY_REQUIRED"
-	CodeRecoveryManual        Code = "RECOVERY_MANUAL_REQUIRED"
-	CodeOrphanFiles           Code = "ORPHAN_FILES_DETECTED"
-	CodeSidecarMissing        Code = "SIDECAR_MISSING"
-	CodeGeneric               Code = "GENERIC_ERROR"
+	CodeTargetFileLocked       Code = "TARGET_FILE_LOCKED"
+	CodeTargetAccessDenied     Code = "TARGET_ACCESS_DENIED"
+	CodeEnvUnavailable         Code = "ENV_UNAVAILABLE"
+	CodeAgentVersionUnsupport  Code = "AGENT_VERSION_UNSUPPORTED"
+	CodePathEscapeDetected     Code = "PATH_ESCAPE_DETECTED"
+	CodePathLongPath           Code = "PATH_UNSUPPORTED_LONG_PATH"
+	CodeSecurityBlocked        Code = "SECURITY_BLOCKED"
+	CodeExecuteAuthRequired    Code = "EXECUTE_AUTH_REQUIRED"
+	CodeRecoveryRequired       Code = "RECOVERY_REQUIRED"
+	CodeRecoveryManual         Code = "RECOVERY_MANUAL_REQUIRED"
+	CodeOrphanFiles            Code = "ORPHAN_FILES_DETECTED"
+	CodeSidecarMissing         Code = "SIDECAR_MISSING"
+	CodeGeneric                Code = "GENERIC_ERROR"
 )
 
 // Definition 描述一个错误码的元数据。
@@ -169,9 +169,9 @@ const (
 
 // Warning 是带结构化字段的警告。
 type Warning struct {
-	Code    WarningCode     `json:"code"`
-	Message string          `json:"message"`
-	Details map[string]any  `json:"details,omitempty"`
+	Code    WarningCode    `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
 }
 
 // WarningCodes 返回全部警告码（供契约测试使用）。

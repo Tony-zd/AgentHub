@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 固定使用 go.mod 声明的工具链：禁止静默下载升级版本，版本不满足时必须显式失败。
+  GOTOOLCHAIN: local
+  # 纯 Go 构建（modernc.org/sqlite），不依赖 CGO。
+  CGO_ENABLED: "0"
+
+jobs:
+  # Go 版本策略 + 模块完整性 + 静态检查 + 跨平台构建
+  module:
+    name: go version & module gate (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+
+      - name: Show toolchain and module environment
+        run: |
+          go version
+          go env GOVERSION GOTOOLCHAIN CGO_ENABLED GOFLAGS
+          bash --version | head -1
+
+      - name: Run go version & module gate
+        run: bash scripts/check-go-mod.sh
+
+  # 完整测试套件（测试使用 cmd 执行外部命令，需 Windows 环境）
+  test:
+    name: tests (windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+
+      - name: Show toolchain and git version
+        run: |
+          go version
+          git --version
+
+      - name: Verify modules
+        run: |
+          go mod verify
+          go mod tidy -diff
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./... -count=1 -timeout 20m

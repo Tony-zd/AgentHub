@@ -39,43 +39,43 @@ type FileSpec struct {
 
 // Plan 是安装计划（06 §3）。
 type Plan struct {
-	OperationID  string     `json:"operation_id"`
-	OperationType string    `json:"operation_type"`
-	SourceID     string     `json:"source_id"`
-	AssetID      string     `json:"asset_id"`
-	Version      string     `json:"version"`
-	Revision     string     `json:"revision"`
-	RevisionKind string     `json:"revision_kind"`
-	ContentHash  string     `json:"content_hash"`
-	TargetAgent  string     `json:"target_agent"`
-	Scope        string     `json:"scope"`
-	Placement    string     `json:"placement"`
-	ProjectID    string     `json:"project_id,omitempty"`
-	TargetPath   string     `json:"target_path"`
-	Files        []FileSpec `json:"files"`
-	Warnings     []string   `json:"warnings"`
-	Conflicts    []string   `json:"conflicts"`
-	NeedsConfirm bool       `json:"needs_confirm"`
-	DryRun       bool       `json:"dry_run"`
+	OperationID   string     `json:"operation_id"`
+	OperationType string     `json:"operation_type"`
+	SourceID      string     `json:"source_id"`
+	AssetID       string     `json:"asset_id"`
+	Version       string     `json:"version"`
+	Revision      string     `json:"revision"`
+	RevisionKind  string     `json:"revision_kind"`
+	ContentHash   string     `json:"content_hash"`
+	TargetAgent   string     `json:"target_agent"`
+	Scope         string     `json:"scope"`
+	Placement     string     `json:"placement"`
+	ProjectID     string     `json:"project_id,omitempty"`
+	TargetPath    string     `json:"target_path"`
+	Files         []FileSpec `json:"files"`
+	Warnings      []string   `json:"warnings"`
+	Conflicts     []string   `json:"conflicts"`
+	NeedsConfirm  bool       `json:"needs_confirm"`
+	DryRun        bool       `json:"dry_run"`
 }
 
 // Options 是安装入参。
 type Options struct {
-	SourceID    string
-	AssetID     string
-	Version     string // 空取当前 version
-	TargetAgent string
-	Scope       string // global | project
-	ProjectID   string
-	TargetPath  string // Adapter 返回的目标根；为空则由调用方填充
-	DryRun      bool
+	SourceID           string
+	AssetID            string
+	Version            string // 空取当前 version
+	TargetAgent        string
+	Scope              string // global | project
+	ProjectID          string
+	TargetPath         string // Adapter 返回的目标根；为空则由调用方填充
+	DryRun             bool
 	ForceTakeOwnership bool
-	Files       []FileSpec
-	AssetVersionID string
-	Revision    string
-	RevisionKind string
-	ContentHash string
-	Placement   string
+	Files              []FileSpec
+	AssetVersionID     string
+	Revision           string
+	RevisionKind       string
+	ContentHash        string
+	Placement          string
 }
 
 // Service 是生命周期服务。
@@ -119,9 +119,9 @@ func (s *Service) BuildInstallPlan(opt Options) (*Plan, error) {
 		return nil, err
 	}
 	plan := &Plan{
-		OperationID:  newOperationID(string(domain.OpTypeInstall)),
+		OperationID:   newOperationID(string(domain.OpTypeInstall)),
 		OperationType: string(domain.OpTypeInstall),
-		SourceID:     opt.SourceID, AssetID: opt.AssetID,
+		SourceID:      opt.SourceID, AssetID: opt.AssetID,
 		Version: version, Revision: revision, RevisionKind: kind, ContentHash: chash,
 		TargetAgent: opt.TargetAgent, Scope: opt.Scope, Placement: opt.Placement,
 		ProjectID: opt.ProjectID, TargetPath: targetRoot,
@@ -335,11 +335,11 @@ func (s *Service) Execute(plan *Plan, opt Options) (*PlanResult, error) {
 
 // PlanResult 是执行结果。
 type PlanResult struct {
-	Plan           *Plan     `json:"plan,omitempty"`
-	OperationID    string    `json:"operation_id,omitempty"`
-	InstallationID string    `json:"installation_id,omitempty"`
-	State          string    `json:"state,omitempty"`
-	DryRun         bool      `json:"dry_run"`
+	Plan           *Plan      `json:"plan,omitempty"`
+	OperationID    string     `json:"operation_id,omitempty"`
+	InstallationID string     `json:"installation_id,omitempty"`
+	State          string     `json:"state,omitempty"`
+	DryRun         bool       `json:"dry_run"`
 	Files          []FileSpec `json:"files,omitempty"`
 }
 

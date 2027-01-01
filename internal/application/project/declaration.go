@@ -13,7 +13,7 @@ import (
 
 // Declaration 是项目根目录 agenthub.yaml（kind: project）的解析结果（04 §3）。
 type Declaration struct {
-	SchemaVersion int `yaml:"schema_version"`
+	SchemaVersion int    `yaml:"schema_version"`
 	Kind          string `yaml:"kind"`
 	Project       struct {
 		ID          string `yaml:"id"`

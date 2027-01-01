@@ -64,15 +64,26 @@ internal/
   application/                project / source / asset / install / governance 服务
   adapters/agent/codex/       Codex Adapter（探测契约、目标路径解析）
   infrastructure/             database / journal / pathnorm / urlscrub
+scripts/check-go-mod.sh       Go 版本与模块门禁（本地与 CI 共用）
+.github/workflows/ci.yml      CI：ubuntu 门禁 + windows 测试
 ```
 
 ## 开发与测试
 
 ```bash
-go test ./...            # 单元测试 + CLI 集成测试（含本地 bare git 仓库，不依赖外网）
-go vet ./...
-go build -o bin/agenthub ./cmd/agenthub
+bash scripts/check-go-mod.sh   # 版本与模块门禁：go 指令 / 工具链下限 / go mod verify / tidy / gofmt / vet / 双平台构建
+go test ./...                  # 单元测试 + CLI 集成测试（含本地 bare git 仓库，不依赖外网）
+go build -o bin/agenthub.exe ./cmd/agenthub
 ```
+
+### 持续集成（`.github/workflows/ci.yml`）
+
+| 作业 | 运行环境 | 内容 |
+|---|---|---|
+| `go version & module gate` | ubuntu-latest | 按 `go.mod` 的 `go` 指令装配工具链（`GOTOOLCHAIN=local`，禁止静默升级）；`scripts/check-go-mod.sh`：go 指令格式、工具链 ≥ 声明版本、禁止本地路径 `replace`、`go mod verify`、`go mod tidy -diff`、gofmt、`go vet`、本机与 `linux/amd64` 构建（`CGO_ENABLED=0`） |
+| `tests (windows)` | windows-latest | `go mod verify` + `go mod tidy -diff` + `go vet ./...` + `go test ./... -count=1 -timeout 20m`（测试用 `cmd` 执行外部命令，故需 Windows） |
+
+Go 版本策略：`go.mod` 的 `go` 指令是可构建的最低版本；升级该指令必须同步改动依赖与代码，并在 PR 中说明。
 
 测试覆盖：错误码退出码契约、枚举与状态迁移、路径规范化、URL scrub、Manifest 校验与哈希、迁移（含部分唯一索引/外键/不可变版本约束）、
 init 幂等与隔离、project 全流程、source 本地仓库同步、资产索引与跨源冲突、安装 dry-run/安装/重复安装冲突、

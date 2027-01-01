@@ -385,4 +385,3 @@ ALTER TABLE operations_new RENAME TO operations;
 
 PRAGMA foreign_keys=ON;
 `
-

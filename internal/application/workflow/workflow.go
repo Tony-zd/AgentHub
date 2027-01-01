@@ -28,7 +28,6 @@ import (
 	"agenthub.dev/agenthub/internal/infrastructure/database"
 	"agenthub.dev/agenthub/internal/infrastructure/journal"
 	"agenthub.dev/agenthub/internal/infrastructure/urlscrub"
-
 )
 
 // Workflow 是登记的工作流视图（02 §1）。
@@ -50,28 +49,28 @@ type Workflow struct {
 
 // RunOptions 是 workflow run 的入参。
 type RunOptions struct {
-	WorkflowID   string
-	Args         []string
-	Authorized   bool   // 显式 --authorize / 交互确认通过；单次有效（07 §8）
+	WorkflowID    string
+	Args          []string
+	Authorized    bool   // 显式 --authorize / 交互确认通过；单次有效（07 §8）
 	CommandDigest string // 授权时绑定的命令哈希（内部校验用）
-	DryRun       bool   // 只展示将执行的命令，不执行
+	DryRun        bool   // 只展示将执行的命令，不执行
 }
 
 // RunResult 是一次执行的结果。
 type RunResult struct {
-	WorkflowID     string   `json:"workflow_id"`
-	OperationID    string   `json:"operation_id"`
-	Command        []string `json:"command"`
-	CommandDigest  string   `json:"command_digest"`
-	WorkDir        string   `json:"work_dir"`
-	Authorized     bool     `json:"authorized"`
-	Executed       bool     `json:"executed"`
-	ExitCode       int      `json:"exit_code"`
-	Stdout         string   `json:"stdout,omitempty"`
-	Stderr         string   `json:"stderr,omitempty"`
-	DurationMs     int64    `json:"duration_ms"`
-	StartedAt      string   `json:"started_at"`
-	FinishedAt     string   `json:"finished_at,omitempty"`
+	WorkflowID    string   `json:"workflow_id"`
+	OperationID   string   `json:"operation_id"`
+	Command       []string `json:"command"`
+	CommandDigest string   `json:"command_digest"`
+	WorkDir       string   `json:"work_dir"`
+	Authorized    bool     `json:"authorized"`
+	Executed      bool     `json:"executed"`
+	ExitCode      int      `json:"exit_code"`
+	Stdout        string   `json:"stdout,omitempty"`
+	Stderr        string   `json:"stderr,omitempty"`
+	DurationMs    int64    `json:"duration_ms"`
+	StartedAt     string   `json:"started_at"`
+	FinishedAt    string   `json:"finished_at,omitempty"`
 }
 
 // Service 提供 Workflow Registry 与执行。
@@ -245,6 +244,7 @@ func readWorkflowMeta(assetDir string) (executor, entrypoint string, requirement
 //   - executor 必填（来自登记）；
 //   - entrypoint 若存在则作为第一个参数；
 //   - 其余参数来自 run 命令附加的 args。
+//
 // 命令在工作流资产目录下执行（.agenthub 工作流资产提供的入口脚本/配置目录）。
 func (s *Service) BuildCommand(w *Workflow, args []string) (cmdArgs []string, workDir string, digest string, err error) {
 	if w.Executor == "" {

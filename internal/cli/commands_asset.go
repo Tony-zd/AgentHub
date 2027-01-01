@@ -93,13 +93,13 @@ func newAssetSourceCmd(app *App) *cobra.Command {
 		&cobra.Command{
 			Use:   "list",
 			Short: "List asset sources",
-			RunE: func(cmd *cobra.Command, args []string) error { return runSourceList(app) },
+			RunE:  func(cmd *cobra.Command, args []string) error { return runSourceList(app) },
 		},
 		&cobra.Command{
 			Use:   "info <id>",
 			Short: "Show source details",
 			Args:  cobra.ExactArgs(1),
-			RunE: func(cmd *cobra.Command, args []string) error { return runSourceInfo(app, args[0]) },
+			RunE:  func(cmd *cobra.Command, args []string) error { return runSourceInfo(app, args[0]) },
 		},
 		&cobra.Command{
 			Use:   "sync [id]",
@@ -117,25 +117,25 @@ func newAssetSourceCmd(app *App) *cobra.Command {
 			Use:   "enable <id>",
 			Short: "Enable a source",
 			Args:  cobra.ExactArgs(1),
-			RunE: func(cmd *cobra.Command, args []string) error { return runSourceToggle(app, args[0], true) },
+			RunE:  func(cmd *cobra.Command, args []string) error { return runSourceToggle(app, args[0], true) },
 		},
 		&cobra.Command{
 			Use:   "disable <id>",
 			Short: "Disable a source",
 			Args:  cobra.ExactArgs(1),
-			RunE: func(cmd *cobra.Command, args []string) error { return runSourceToggle(app, args[0], false) },
+			RunE:  func(cmd *cobra.Command, args []string) error { return runSourceToggle(app, args[0], false) },
 		},
 		&cobra.Command{
 			Use:   "remove <id>",
 			Short: "Remove a source",
 			Args:  cobra.ExactArgs(1),
-			RunE: func(cmd *cobra.Command, args []string) error { return runSourceRemove(app, args[0]) },
+			RunE:  func(cmd *cobra.Command, args []string) error { return runSourceRemove(app, args[0]) },
 		},
 		&cobra.Command{
 			Use:   "trust <id> <trusted|untrusted|unknown>",
 			Short: "Set source trust level",
 			Args:  cobra.ExactArgs(2),
-			RunE: func(cmd *cobra.Command, args []string) error { return runSourceTrust(app, args[0], args[1]) },
+			RunE:  func(cmd *cobra.Command, args []string) error { return runSourceTrust(app, args[0], args[1]) },
 		},
 	)
 	// sync 需要 --all

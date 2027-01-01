@@ -18,13 +18,13 @@ import (
 
 // Manifest 是资产 Manifest 的结构（03 §3）。
 type Manifest struct {
-	SchemaVersion int    `yaml:"schema_version"`
-	Kind          string `yaml:"kind"`
-	ID            string `yaml:"id"`
-	Name          string `yaml:"name"`
-	Version       string `yaml:"version"`
-	Type          string `yaml:"type"`
-	Description   string `yaml:"description"`
+	SchemaVersion int      `yaml:"schema_version"`
+	Kind          string   `yaml:"kind"`
+	ID            string   `yaml:"id"`
+	Name          string   `yaml:"name"`
+	Version       string   `yaml:"version"`
+	Type          string   `yaml:"type"`
+	Description   string   `yaml:"description"`
 	Tags          []string `yaml:"tags"`
 	Compatibility struct {
 		Agents []struct {
@@ -39,8 +39,8 @@ type Manifest struct {
 	Authors      []string          `yaml:"authors"`
 	Homepage     string            `yaml:"homepage"`
 	Security     struct {
-		ExecutesScripts    bool     `yaml:"executes_scripts"`
-		NetworkAccess      bool     `yaml:"network_access"`
+		ExecutesScripts     bool     `yaml:"executes_scripts"`
+		NetworkAccess       bool     `yaml:"network_access"`
 		RequiredPermissions []string `yaml:"required_permissions"`
 	} `yaml:"security"`
 	Install map[string]any `yaml:"install"`
@@ -76,10 +76,10 @@ type Dependency struct {
 }
 
 var (
-	idRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,63}$`)
-	semverRe  = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
+	idRe        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,63}$`)
+	semverRe    = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 	mcpServerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	knownKeys = map[string]bool{
+	knownKeys   = map[string]bool{
 		"schema_version": true, "kind": true, "id": true, "name": true, "version": true,
 		"type": true, "description": true, "tags": true, "compatibility": true,
 		"entrypoints": true, "dependencies": true, "license": true, "authors": true,

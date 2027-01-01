@@ -17,3 +17,5 @@
 - 迁移 v2：扩展 operations.operation_type 增加 workflow_run（重建表，迁移期间开关外键）
 - MCP 配置合并：`placement=config_merge` + `operation_type=config_write`；TOML 合并保留用户其它 Server 与自定义字段；只删/改托管键（command/args/env）；env `${VAR}` 引用保持原文不展开；同卷临时文件 + rename 原子写；写入前备份到 `.agenthub-backups/`；修改保护（--confirm）；overwritten 卸载还原用户原定义；`asset install/update/uninstall` 按类型/placement 自动分支
 - 测试：错误码契约、枚举状态机、路径、URL scrub、Manifest 哈希、迁移约束、CLI 全流程、故障注入（路径穿越、不可变违规、DB 重建、--yes 越权）
+- CI（`.github/workflows/ci.yml`）：ubuntu 作业执行 `scripts/check-go-mod.sh`（go 指令格式、工具链 ≥ 声明版本、禁止本地路径 replace、`go mod verify`、`go mod tidy -diff`、gofmt、`go vet`、本机与 linux/amd64 构建，`GOTOOLCHAIN=local` + `CGO_ENABLED=0`）；windows 作业执行 `go mod verify` + `go mod tidy -diff` + `go vet` + 全量 `go test`（限定 30 分钟超时）
+- 全仓 `gofmt -w cmd internal` 对齐（30 个文件常量块/注释格式），使 gofmt 门禁可用

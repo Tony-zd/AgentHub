@@ -16,18 +16,18 @@ import (
 
 // InstallationView 是安装记录视图。
 type InstallationView struct {
-	ID           string `json:"id"`
-	AssetID      string `json:"asset_id"`
-	SourceID     string `json:"source_id"`
-	Version      string `json:"version"`
-	Revision     string `json:"revision"`
-	TargetAgent  string `json:"target_agent"`
-	Scope        string `json:"scope"`
-	ProjectID    string `json:"project_id,omitempty"`
-	TargetPath   string `json:"target_path"`
-	Status       string `json:"status"`
-	InstalledAt  string `json:"installed_at"`
-	FileCount    int    `json:"file_count"`
+	ID          string `json:"id"`
+	AssetID     string `json:"asset_id"`
+	SourceID    string `json:"source_id"`
+	Version     string `json:"version"`
+	Revision    string `json:"revision"`
+	TargetAgent string `json:"target_agent"`
+	Scope       string `json:"scope"`
+	ProjectID   string `json:"project_id,omitempty"`
+	TargetPath  string `json:"target_path"`
+	Status      string `json:"status"`
+	InstalledAt string `json:"installed_at"`
+	FileCount   int    `json:"file_count"`
 }
 
 // ListInstallations 列出全部安装。
@@ -93,8 +93,8 @@ func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 
 	// 漂移检测 + 策略判定（在写操作前完成，避免半途拒绝）
 	type decision struct {
-		row     fileRow
-		action  string // delete | restore | release
+		row      fileRow
+		action   string // delete | restore | release
 		observed string
 	}
 	var decisions []decision

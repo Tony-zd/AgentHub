@@ -22,14 +22,14 @@ import (
 
 // Entry 是 journal 的一行记录。
 type Entry struct {
-	Seq           int         `json:"seq"`
-	Step          string      `json:"step"`
-	Ts            string      `json:"ts"`
-	OpID          string      `json:"op_id"`
-	StateBefore   string      `json:"state_before"`
-	StateAfter    string      `json:"state_after"`
-	PayloadDigest string      `json:"payload_digest"`
-	IdemKey       string      `json:"idem_key,omitempty"`
+	Seq           int            `json:"seq"`
+	Step          string         `json:"step"`
+	Ts            string         `json:"ts"`
+	OpID          string         `json:"op_id"`
+	StateBefore   string         `json:"state_before"`
+	StateAfter    string         `json:"state_after"`
+	PayloadDigest string         `json:"payload_digest"`
+	IdemKey       string         `json:"idem_key,omitempty"`
 	Payload       map[string]any `json:"payload,omitempty"`
 }
 

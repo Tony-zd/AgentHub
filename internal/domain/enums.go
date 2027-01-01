@@ -221,12 +221,12 @@ type TransitionTable map[string][]string
 // 键为 from 状态；"*new" 表示从无到有的初始迁移。
 func OperationTransitions() TransitionTable {
 	return TransitionTable{
-		newStateKey: {string(OpPlanned)},
-		string(OpPlanned): {string(OpBackedUp), string(OpFailed), string(OpCancelled)},
-		string(OpBackedUp): {string(OpStaged), string(OpFailed), string(OpRollingBack)},
-		string(OpStaged):  {string(OpApplied), string(OpRollingBack)},
-		string(OpApplied): {string(OpCommitted), string(OpRollingBack), string(OpRecoveryRequired)},
-		string(OpCommitted): {string(OpRecoveryRequired)},
+		newStateKey:           {string(OpPlanned)},
+		string(OpPlanned):     {string(OpBackedUp), string(OpFailed), string(OpCancelled)},
+		string(OpBackedUp):    {string(OpStaged), string(OpFailed), string(OpRollingBack)},
+		string(OpStaged):      {string(OpApplied), string(OpRollingBack)},
+		string(OpApplied):     {string(OpCommitted), string(OpRollingBack), string(OpRecoveryRequired)},
+		string(OpCommitted):   {string(OpRecoveryRequired)},
 		string(OpRollingBack): {string(OpRolledBack), string(OpRecoveryRequired)},
 		// recovery_required 不可自动流转（仅人工），故无出边。
 	}
@@ -235,12 +235,12 @@ func OperationTransitions() TransitionTable {
 // InstallationTransitions 返回 02 §4.3 的 Installation 状态迁移邻接表。
 func InstallationTransitions() TransitionTable {
 	return TransitionTable{
-		newStateKey: {string(InstInstalled)},
-		string(InstInstalled): {string(InstUpdating), string(InstRemoving), string(InstRolledBack), string(InstBroken), string(InstRecoveryRequired)},
-		string(InstUpdating):  {string(InstInstalled), string(InstBroken), string(InstRecoveryRequired)},
-		string(InstRemoving):  {"", string(InstBroken), string(InstRecoveryRequired)}, // "" 表示记录被删除
+		newStateKey:            {string(InstInstalled)},
+		string(InstInstalled):  {string(InstUpdating), string(InstRemoving), string(InstRolledBack), string(InstBroken), string(InstRecoveryRequired)},
+		string(InstUpdating):   {string(InstInstalled), string(InstBroken), string(InstRecoveryRequired)},
+		string(InstRemoving):   {"", string(InstBroken), string(InstRecoveryRequired)}, // "" 表示记录被删除
 		string(InstRolledBack): {string(InstInstalled), string(InstBroken), string(InstRecoveryRequired)},
-		string(InstBroken):    {string(InstInstalled), string(InstRecoveryRequired)},
+		string(InstBroken):     {string(InstInstalled), string(InstRecoveryRequired)},
 	}
 }
 

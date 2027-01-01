@@ -26,13 +26,13 @@ type Adapter struct {
 
 // Paths 是 Codex 环境的关键路径快照。
 type Paths struct {
-	Executable     string `json:"executable"`
-	Version        string `json:"version"`
-	GlobalSkills   string `json:"global_skills"`
-	ProjectSkills  string `json:"project_skills_prefix"`
-	ConfigPath     string `json:"config_path"`
-	Detected       bool   `json:"detected"`
-	CheckedPaths   []string `json:"checked_paths"`
+	Executable    string   `json:"executable"`
+	Version       string   `json:"version"`
+	GlobalSkills  string   `json:"global_skills"`
+	ProjectSkills string   `json:"project_skills_prefix"`
+	ConfigPath    string   `json:"config_path"`
+	Detected      bool     `json:"detected"`
+	CheckedPaths  []string `json:"checked_paths"`
 }
 
 // ID 返回适配器标识。

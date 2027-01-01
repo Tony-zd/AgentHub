@@ -14,12 +14,12 @@ import (
 
 // Envelope 是 --output json 的统一信封（08 §5）。
 type Envelope struct {
-	SchemaVersion int               `json:"schema_version"`
-	OK            bool              `json:"ok"`
-	Command       string            `json:"command"`
-	Data          any               `json:"data"`
-	Warnings      []errors.Warning  `json:"warnings"`
-	Error         *errors.Error     `json:"error"`
+	SchemaVersion int              `json:"schema_version"`
+	OK            bool             `json:"ok"`
+	Command       string           `json:"command"`
+	Data          any              `json:"data"`
+	Warnings      []errors.Warning `json:"warnings"`
+	Error         *errors.Error    `json:"error"`
 }
 
 // NewEnvelope 构造成功信封。

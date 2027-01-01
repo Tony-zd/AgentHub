@@ -14,8 +14,8 @@ import (
 
 	"agenthub.dev/agenthub/internal/config"
 	"agenthub.dev/agenthub/internal/domain"
-	apierrors "agenthub.dev/agenthub/internal/errors"
 	"agenthub.dev/agenthub/internal/errors"
+	apierrors "agenthub.dev/agenthub/internal/errors"
 	"agenthub.dev/agenthub/internal/infrastructure/database"
 	"agenthub.dev/agenthub/internal/infrastructure/pathnorm"
 	"agenthub.dev/agenthub/internal/infrastructure/urlscrub"
@@ -227,14 +227,14 @@ func (s *Service) SetTrust(id, trust string) error {
 
 // SyncResult 是一次同步的结果。
 type SyncResult struct {
-	SourceID     string   `json:"source_id"`
-	Revision     string   `json:"revision,omitempty"`
-	RevisionKind string   `json:"revision_kind,omitempty"`
-	Branch       string   `json:"branch"`
-	Manifests    int      `json:"manifest_count"`
-	Status       string   `json:"status"`
-	Warning      string   `json:"warning,omitempty"`
-	Error        string   `json:"error,omitempty"`
+	SourceID     string `json:"source_id"`
+	Revision     string `json:"revision,omitempty"`
+	RevisionKind string `json:"revision_kind,omitempty"`
+	Branch       string `json:"branch"`
+	Manifests    int    `json:"manifest_count"`
+	Status       string `json:"status"`
+	Warning      string `json:"warning,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // Sync 执行 Git 同步：clone/fetch、解析 revision、记录 snapshot（05 §4）。

@@ -1,0 +1,22 @@
+# build artifacts
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# scratch / local
+.scratch/
+artifacts/
+*.bundle
+
+# env & secrets
+.env
+.env.*
+*.token
+*.keystore
+
+# local state
+*.db
+*.db-wal
+*.db-shm

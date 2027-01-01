@@ -318,26 +318,3 @@ func newGovernanceCmd(app *App) *cobra.Command {
 	c.AddCommand(&cobra.Command{Use: "report", Short: "Print governance report", RunE: runCheck})
 	return c
 }
-
-// newWorkflowCmd 构建 workflow 命令树。
-func newWorkflowCmd(app *App) *cobra.Command {
-	c := &cobra.Command{Use: "workflow", Short: "Workflow registry and execution"}
-	c.AddCommand(&cobra.Command{
-		Use:   "list",
-		Short: "List workflows",
-		RunE: func(cmd *cobra.Command, args []string) error { return notImplemented("workflow list") },
-	})
-	c.AddCommand(&cobra.Command{
-		Use:   "info <id>",
-		Short: "Show workflow details",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error { return notImplemented("workflow info") },
-	})
-	c.AddCommand(&cobra.Command{
-		Use:   "run <id>",
-		Short: "Run a registered workflow (requires one-time execute authorization)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error { return notImplemented("workflow run") },
-	})
-	return c
-}

@@ -21,6 +21,7 @@ type Migration struct {
 // migrations 是有序迁移列表（09 §6：每个版本提供有序 migration）。
 var migrations = []Migration{
 	{Version: 1, Name: "initial_schema", SQL: schemaV1},
+	{Version: 2, Name: "workflow_run_operation", SQL: schemaV2},
 }
 
 // SchemaVersion 返回当前代码期望的 schema 版本。
@@ -78,8 +79,23 @@ func Migrate(db *sql.DB, backupDir string) ([]int, error) {
 				return applied, err
 			}
 		}
-		if _, err := db.Exec(m.SQL); err != nil {
-			return applied, fmt.Errorf("migration %d (%s): %w", m.Version, m.Name, err)
+		// 含表重建（PRAGMA foreign_keys=OFF）的迁移：在关闭外键的状态下执行，
+		// 结束后必须恢复 foreign_keys=ON（PRAGMA 在事务外生效）。
+		if strings.Contains(m.SQL, "foreign_keys=OFF") {
+			if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+				return applied, fmt.Errorf("migration %d disable fk: %w", m.Version, err)
+			}
+			if _, err := db.Exec(m.SQL); err != nil {
+				_, _ = db.Exec(`PRAGMA foreign_keys = ON`)
+				return applied, fmt.Errorf("migration %d (%s): %w", m.Version, m.Name, err)
+			}
+			if _, err := db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+				return applied, fmt.Errorf("migration %d restore fk: %w", m.Version, err)
+			}
+		} else {
+			if _, err := db.Exec(m.SQL); err != nil {
+				return applied, fmt.Errorf("migration %d (%s): %w", m.Version, m.Name, err)
+			}
 		}
 		if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, datetime('now'))`, m.Version, m.Name); err != nil {
 			return applied, err
@@ -341,3 +357,32 @@ CREATE TABLE audit_events (
 CREATE INDEX ix_audit_created ON audit_events (created_at);
 CREATE INDEX ix_installations_asset ON installations (asset_id, source_id);
 `
+
+// schemaV2 扩展 operations.operation_type 枚举，加入 workflow_run（Workflow Registry 执行记录）。
+// SQLite 不支持原地修改 CHECK 约束，故采用重建表 + 复制数据的方式；
+// 重建期间由调用方关闭 foreign_keys（见 Migrate）。
+const schemaV2 = `
+PRAGMA foreign_keys=OFF;
+
+CREATE TABLE operations_new (
+    id             TEXT PRIMARY KEY,
+    workspace_id   TEXT NOT NULL,
+    operation_type TEXT NOT NULL CHECK (operation_type IN ('install','update','uninstall','rollback','recover','source_sync','config_write','workflow_run')),
+    status         TEXT NOT NULL CHECK (status IN ('planned','backed_up','staged','applied','committed','rolling_back','rolled_back','recovery_required','failed','cancelled')),
+    started_at     TEXT NOT NULL,
+    finished_at    TEXT,
+    input_snapshot TEXT,
+    result_summary TEXT,
+    error_code     TEXT,
+    journal_path   TEXT NOT NULL
+);
+
+INSERT INTO operations_new (id, workspace_id, operation_type, status, started_at, finished_at, input_snapshot, result_summary, error_code, journal_path)
+SELECT id, workspace_id, operation_type, status, started_at, finished_at, input_snapshot, result_summary, error_code, journal_path FROM operations;
+
+DROP TABLE operations;
+ALTER TABLE operations_new RENAME TO operations;
+
+PRAGMA foreign_keys=ON;
+`
+

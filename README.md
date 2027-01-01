@@ -35,8 +35,9 @@ agenthub doctor
 | 安装生命周期 | `asset install\|update\|uninstall\|rollback`（dry-run / 事务 / 备份 / 边车文件） | 已实现 |
 | 安装查询 | `installation list\|info`、`operation list\|info\|recover` | 已实现 |
 | 环境 | `env list\|inspect\|doctor`（Codex Adapter） | 已实现 |
+| Workflow | `workflow list\|info\|run`（登记、外部调用、单次 Execute 授权） | 已实现 |
 | 治理 | `governance check\|report` | 已实现 |
-| 待补 | `workflow *`、MCP 写入 | 待实现 |
+| 待补 | MCP 配置写入（P1/P2）、`workflow` 的更多 executor | 待实现 |
 
 ## 设计契约（已冻结）
 
@@ -75,7 +76,7 @@ go build -o bin/agenthub ./cmd/agenthub
 
 测试覆盖：错误码退出码契约、枚举与状态迁移、路径规范化、URL scrub、Manifest 校验与哈希、迁移（含部分唯一索引/外键/不可变版本约束）、
 init 幂等与隔离、project 全流程、source 本地仓库同步、资产索引与跨源冲突、安装 dry-run/安装/重复安装冲突、
-修改文件卸载保护（退出码 8）、trust 阻断（退出码 8）、不可变版本违规（退出码 5）、DB 删除后重建与边车保留、`--yes` 不可越权；asset update（dry-run/变更 diff/增删文件/漂移保护）、operation list/info（journal 重放）/recover（判定表与崩溃模拟）。
+修改文件卸载保护（退出码 8）、trust 阻断（退出码 8）、不可变版本违规（退出码 5）、DB 删除后重建与边车保留、`--yes` 不可越权；asset update（dry-run/变更 diff/增删文件/漂移保护）、operation list/info（journal 重放）/recover（判定表与崩溃模拟）；workflow 登记与外部调用（dry-run、未授权 EXECUTE_AUTH_REQUIRED、授权 digest 绑定、执行结果与失败记录）。
 
 ## 许可
 

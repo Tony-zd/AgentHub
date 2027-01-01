@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"agenthub.dev/agenthub/internal/application/workflow"
 	"agenthub.dev/agenthub/internal/config"
 	"agenthub.dev/agenthub/internal/domain"
 	"agenthub.dev/agenthub/internal/domain/manifest"
@@ -125,6 +126,10 @@ func (s *Service) IndexSource(sourceID, checkoutDir, revision string) (*SyncResu
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	// 登记 workflow 类型资产（WF-001，07 §6）
+	if _, werr := workflow.New(s.DB, s.Cfg).RegisterFromAssets(); werr != nil {
+		out.Invalid = append(out.Invalid, "workflow registration: "+werr.Error())
 	}
 	return out, nil
 }

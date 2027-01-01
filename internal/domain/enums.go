@@ -52,6 +52,7 @@ const (
 	OpTypeRecover     OperationType = "recover"
 	OpTypeSourceSync  OperationType = "source_sync"
 	OpTypeConfigWrite OperationType = "config_write"
+	OpTypeWorkflowRun OperationType = "workflow_run"
 )
 
 // InstallationStatus 是 installations.status 的取值（02 §4.1）。
@@ -195,7 +196,7 @@ type EnumField struct {
 func AllEnums() []EnumField {
 	return []EnumField{
 		{"Operation.status", []string{string(OpPlanned), string(OpBackedUp), string(OpStaged), string(OpApplied), string(OpCommitted), string(OpRollingBack), string(OpRolledBack), string(OpRecoveryRequired), string(OpFailed), string(OpCancelled)}},
-		{"Operation.operation_type", []string{string(OpTypeInstall), string(OpTypeUpdate), string(OpTypeUninstall), string(OpTypeRollback), string(OpTypeRecover), string(OpTypeSourceSync), string(OpTypeConfigWrite)}},
+		{"Operation.operation_type", []string{string(OpTypeInstall), string(OpTypeUpdate), string(OpTypeUninstall), string(OpTypeRollback), string(OpTypeRecover), string(OpTypeSourceSync), string(OpTypeConfigWrite), string(OpTypeWorkflowRun)}},
 		{"Installation.status", []string{string(InstInstalled), string(InstUpdating), string(InstRemoving), string(InstRolledBack), string(InstBroken), string(InstRecoveryRequired)}},
 		{"Installation.scope", []string{string(ScopeGlobal), string(ScopeProject)}},
 		{"InstallationFile.ownership_status", []string{string(OwnManagedClean), string(OwnManagedModified), string(OwnMissing), string(OwnConflict), string(OwnReleased), string(OwnUnmanaged)}},

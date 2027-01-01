@@ -44,6 +44,9 @@ type Manifest struct {
 		RequiredPermissions []string `yaml:"required_permissions"`
 	} `yaml:"security"`
 	Install map[string]any `yaml:"install"`
+	// Executor / Requirements 仅 workflow 类型资产使用（WF-001/002，07 §6）。
+	Executor     string   `yaml:"executor"`
+	Requirements []string `yaml:"requirements"`
 
 	// Raw 保留原始映射，供未知字段 warning 使用。
 	Raw map[string]any `yaml:"-"`
@@ -69,6 +72,7 @@ var (
 		"type": true, "description": true, "tags": true, "compatibility": true,
 		"entrypoints": true, "dependencies": true, "license": true, "authors": true,
 		"homepage": true, "security": true, "install": true,
+		"executor": true, "requirements": true,
 	}
 )
 

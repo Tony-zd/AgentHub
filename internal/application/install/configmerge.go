@@ -274,7 +274,7 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 		"config_format": mcpSpec.Format, "config_section": mcpSpec.Section,
 		"files": []map[string]any{{"rel_path": mcpSpec.Section + "." + entry.Server, "target_path": cfgPath, "write_mode": writeMode}},
 	}
-	_ = writeSidecar(filepath.Dir(cfgPath), sidecar)
+	_ = writeSidecarFile(configSidecarPath(filepath.Dir(cfgPath), entry.Server), sidecar)
 	mirrorDir := filepath.Join(s.Cfg.ResolvedPaths().Backups, "installations")
 	_ = os.MkdirAll(mirrorDir, 0o755)
 	_ = os.WriteFile(filepath.Join(mirrorDir, instID+".json"), mustJSON(sidecar), 0o644)
@@ -598,6 +598,7 @@ func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, 
 	}
 	_, _ = s.DB.Exec(`DELETE FROM installation_files WHERE installation_id=?`, instID)
 	_, _ = s.DB.Exec(`DELETE FROM installations WHERE id=?`, instID)
+	_ = os.Remove(configSidecarPath(filepath.Dir(cfgPath), server))
 	if j != nil {
 		_ = j.Append(journal.Entry{Step: "commit", StateAfter: string(domain.OpCommitted)})
 	}
@@ -887,7 +888,23 @@ func (s *Service) RollbackConfig(assetID, toOperation, toVersion string) (*Confi
 		s.setOpStatus(opID, domain.OpRecoveryRequired)
 		return nil, errors.Wrap(errors.CodeRollbackFailed, map[string]any{"operation_id": opID, "backup_ref": bakPath}, err)
 	}
-	_, _ = s.DB.Exec(`UPDATE installations SET status='rolled_back' WHERE id=?`, instID)
+	// 回滚后的托管状态：条目仍在时保持 Installation 为 installed 并把版本回退到目标版本，
+	// 刷新托管键哈希（否则后续 update/uninstall 会因找不到 active installation 失效）；
+	// 仅当条目被整体移除时才置 rolled_back。
+	_, entryStillExists := getMCPServer(newDoc, mcpSpec.Section, server)
+	if entryStillExists {
+		newVersion := curVersion
+		if fv, _ := opSnapshot["from_version"].(string); fv != "" {
+			newVersion = fv
+		}
+		_, _ = s.DB.Exec(`UPDATE installations SET version=?, installed_at=? WHERE id=?`, newVersion, now, instID)
+		if entryHash != "" {
+			_, _ = s.DB.Exec(`UPDATE installation_files SET installed_sha256=?, observed_sha256=?, last_verified_at=? WHERE installation_id=?`,
+				entryHash, entryHash, now, instID)
+		}
+	} else {
+		_, _ = s.DB.Exec(`UPDATE installations SET status='rolled_back' WHERE id=?`, instID)
+	}
 	_ = j.Append(journal.Entry{Step: "rollback_done", StateAfter: string(domain.OpCommitted),
 		Payload: map[string]any{"server": server, "config_path": cfgPath}})
 	s.setOpStatus(opID, domain.OpCommitted)

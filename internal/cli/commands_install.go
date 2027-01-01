@@ -184,6 +184,7 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 	uninstallCmd.Flags().Bool("confirm", false, "confirm removal of user-modified managed files")
 
 	var rbOp, rbVer string
+	var rbConfirm bool
 	rollbackCmd := &cobra.Command{
 		Use:   "rollback <asset-id>",
 		Short: "Rollback to a historical snapshot (--to-operation / --to-version)",
@@ -211,7 +212,7 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 				app.Printer.Text("rolled back %s (merge %s.%s, op %s, state %s)", args[0], cres.Section, cres.Server, cres.OperationID, cres.State)
 				return nil
 			}
-			res, err := svc.Rollback(args[0], rbOp, rbVer)
+			res, err := svc.Rollback(args[0], rbOp, rbVer, rbConfirm)
 			if err != nil {
 				return err
 			}
@@ -222,8 +223,9 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 			return nil
 		},
 	}
-	rollbackCmd.Flags().StringVar(&rbOp, "to-operation", "", "rollback to a specific operation snapshot")
-	rollbackCmd.Flags().StringVar(&rbVer, "to-version", "", "rollback to a specific version")
+	rollbackCmd.Flags().StringVar(&rbOp, "to-operation", "", "rollback to the state after this operation (snapshot manifest)")
+	rollbackCmd.Flags().StringVar(&rbVer, "to-version", "", "rollback to a specific installed version")
+	rollbackCmd.Flags().BoolVar(&rbConfirm, "confirm", false, "confirm overwriting user-modified managed files during rollback")
 
 	var updSource, updVersion string
 	var updDryRun, updConfirm bool

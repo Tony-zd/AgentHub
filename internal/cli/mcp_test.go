@@ -412,8 +412,13 @@ func TestMCPConfigMergeRollbackToOperation(t *testing.T) {
 		t.Errorf("other server or custom fields lost after rollback: %s", content)
 	}
 	outInst, _ := runCLI(t, cfgPath, "--output", "json", "installation", "list")
-	if !contains(outInst, `"status": "rolled_back"`) {
-		t.Errorf("installation status should be rolled_back: %s", outInst)
+	// 配置条目仍在：回滚后 Installation 保持 installed 且版本回退到目标版本（修复前会置 rolled_back 导致后续 update/uninstall 失效）
+	if !contains(outInst, `"status": "installed"`) || !contains(outInst, `"version": "1.0.0"`) {
+		t.Errorf("installation should stay installed at target version 1.0.0: %s", outInst)
+	}
+	// 回滚后仍可正常卸载
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "uninstall", "mcp-filesystem"); code != 0 {
+		t.Errorf("uninstall after config rollback exit=%d out=%s", code, out)
 	}
 }
 

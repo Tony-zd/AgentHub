@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agenthub.dev/agenthub/internal/domain"
@@ -204,13 +205,16 @@ func (s *Service) Update(opt UpdateOptions) (*UpdateResult, error) {
 	}
 
 	// 3-6) 事务执行（与 install 相同的 10 阶段，commit 改为更新既有 Installation）
-	return s.executeUpdate(res, cur, newFiles, removed, oldByTarget, targetRoot, sourceID, newVer, newRev, newKind, newHash, opt)
+	return s.executeUpdate(res, cur, newFiles, removed, oldByTarget, targetRoot, sourceID, newVer, newRev, newKind, newHash, opt, string(domain.OpTypeUpdate))
 }
 
+// executeUpdate 是 update 与 rollback 共用的版本切换执行引擎：
+// 备份当前被覆盖/删除文件 → 同卷 staging → apply（含幂等键）→ post-validate → 更新既有 Installation（保持 active）。
+// opType 决定 Operation 类型（update | rollback）。
 func (s *Service) executeUpdate(res *UpdateResult, cur *InstallationView, files []FileSpec, removed []oldFileRow,
-	oldByTarget map[string]oldFileRow, targetRoot, sourceID, newVer, newRev, newKind, newHash string, opt UpdateOptions) (*UpdateResult, error) {
+	oldByTarget map[string]oldFileRow, targetRoot, sourceID, newVer, newRev, newKind, newHash string, opt UpdateOptions, opType string) (*UpdateResult, error) {
 
-	opID := newOperationID(string(domain.OpTypeUpdate))
+	opID := newOperationID(opType)
 	res.OperationID = opID
 	j, err := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
 	if err != nil {
@@ -221,14 +225,14 @@ func (s *Service) executeUpdate(res *UpdateResult, cur *InstallationView, files 
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	plan := &Plan{
-		OperationID: opID, OperationType: string(domain.OpTypeUpdate),
+		OperationID: opID, OperationType: opType,
 		SourceID: sourceID, AssetID: res.AssetID,
 		Version: newVer, Revision: newRev, RevisionKind: newKind, ContentHash: newHash,
 		TargetAgent: cur.TargetAgent, Scope: cur.Scope, ProjectID: cur.ProjectID, TargetPath: targetRoot,
 		Files: files, Warnings: res.Warnings, DryRun: false,
 	}
 	if _, err := s.DB.Exec(`INSERT INTO operations (id, workspace_id, operation_type, status, started_at, input_snapshot, journal_path)
-		VALUES (?,?,?,?,?,?,?)`, opID, ws, string(domain.OpTypeUpdate), string(domain.OpPlanned), now, mustJSON(plan), j.Path()); err != nil {
+		VALUES (?,?,?,?,?,?,?)`, opID, ws, opType, string(domain.OpPlanned), now, mustJSON(plan), j.Path()); err != nil {
 		return res, err
 	}
 	if err := j.Append(journal.Entry{Step: "plan", StateAfter: string(domain.OpPlanned), Payload: map[string]any{
@@ -406,6 +410,8 @@ func (s *Service) commitUpdate(cur *InstallationView, plan *Plan, opID string, o
 	mirrorDir := filepath.Join(s.Cfg.ResolvedPaths().Backups, "installations")
 	_ = os.MkdirAll(mirrorDir, 0o755)
 	_ = os.WriteFile(filepath.Join(mirrorDir, cur.ID+".json"), mustJSON(sidecar), 0o644)
+	// 不可变安装快照清单（Update 与 Rollback 共用此提交路径）
+	_ = writeSnapshotManifest(s.Cfg.ResolvedPaths().Backups, buildSnapshotManifest(ws, cur.ID, opID, plan, oldByTarget))
 	return nil
 }
 
@@ -771,18 +777,37 @@ func (s *Service) cleanupTemps(opID, snapshot string) error {
 	return nil
 }
 
+// expectedSidecarPath 返回安装记录对应的边车文件路径：
+// file_tree → <目标根>/.agenthub-installation.json；
+// config_merge → <配置目录>/.agenthub-mcp-<server>.json（按 server 唯一，避免多 server 互相覆盖）。
+func (s *Service) expectedSidecarPath(instID, targetPath, targetAgent, placement string) string {
+	if placement == string(domain.PlacementConfigMerge) {
+		var rel string
+		_ = s.DB.QueryRow(`SELECT relative_path FROM installation_files WHERE installation_id=? LIMIT 1`, instID).Scan(&rel)
+		section := specForAgent(targetAgent).Section
+		server := strings.TrimPrefix(rel, section+".")
+		return configSidecarPath(filepath.Dir(targetPath), server)
+	}
+	dir := targetPath
+	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+	return filepath.Join(dir, ".agenthub-installation.json")
+}
+
 func (s *Service) sidecarMissingForOp(opID string) bool {
-	var targetPath string
-	err := s.DB.QueryRow(`SELECT target_path FROM installations WHERE id=?`, "inst-"+opID).Scan(&targetPath)
+	var targetPath, targetAgent, placement string
+	err := s.DB.QueryRow(`SELECT target_path, target_agent, placement FROM installations WHERE id=?`, "inst-"+opID).Scan(&targetPath, &targetAgent, &placement)
 	if err != nil {
 		return false
 	}
-	return !sidecarExists(targetPath)
+	_, serr := os.Stat(s.expectedSidecarPath("inst-"+opID, targetPath, targetAgent, placement))
+	return serr != nil
 }
 
 func (s *Service) writeSidecarForOp(opID string) {
-	var targetPath string
-	if err := s.DB.QueryRow(`SELECT target_path FROM installations WHERE id=?`, "inst-"+opID).Scan(&targetPath); err != nil {
+	var targetPath, targetAgent, placement string
+	if err := s.DB.QueryRow(`SELECT target_path, target_agent, placement FROM installations WHERE id=?`, "inst-"+opID).Scan(&targetPath, &targetAgent, &placement); err != nil {
 		return
 	}
 	rows, err := s.DB.Query(`SELECT relative_path, target_path, installed_sha256, write_mode, IFNULL(backup_ref,''), file_type
@@ -800,16 +825,7 @@ func (s *Service) writeSidecarForOp(opID string) {
 		files = append(files, map[string]any{"rel_path": rel, "target_path": tp, "write_mode": wm, "backup_ref": br, "file_type": ft})
 	}
 	sidecar := map[string]any{"installation_id": "inst-" + opID, "target_path": targetPath, "files": files}
-	_ = writeSidecar(targetPath, sidecar)
-}
-
-func sidecarExists(targetRoot string) bool {
-	dir := targetRoot
-	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
-		dir = filepath.Dir(dir)
-	}
-	_, err := os.Stat(filepath.Join(dir, ".agenthub-installation.json"))
-	return err == nil
+	_ = writeSidecarFile(s.expectedSidecarPath("inst-"+opID, targetPath, targetAgent, placement), sidecar)
 }
 
 // appendRecoverJournal 在 journal 追加恢复动作记录（谨慎：仅在状态变更成功后）。

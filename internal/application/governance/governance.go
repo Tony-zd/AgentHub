@@ -288,21 +288,39 @@ func codebuddyLocalShadows(projectPath, section, relPath string) bool {
 }
 
 func (s *Service) sidecarsPresent() bool {
-	// 检查 backups/installations 下镜像是否存在（目标侧边车由数据库记录 target_path 推导，此处做轻量检查）
-	rows, err := s.DB.Query(`SELECT target_path FROM installations WHERE status='installed'`)
+	// file_tree：目标根/父目录的 .agenthub-installation.json；
+	// config_merge：配置目录下按 server 唯一的 .agenthub-mcp-<server>.json。
+	rows, err := s.DB.Query(`SELECT id, placement, target_path, target_agent FROM installations WHERE status='installed'`)
 	if err != nil {
 		return false
 	}
 	defer rows.Close()
-	all := true
+	type srow struct{ id, placement, target, agentID string }
+	var list []srow
 	for rows.Next() {
-		var tp string
-		rows.Scan(&tp)
-		dir := tp
-		if st, err := os.Stat(dir); err == nil && !st.IsDir() {
-			dir = filepath.Dir(dir)
+		var r srow
+		if rows.Scan(&r.id, &r.placement, &r.target, &r.agentID) == nil {
+			list = append(list, r)
 		}
-		if _, err := os.Stat(filepath.Join(dir, ".agenthub-installation.json")); err != nil {
+	}
+	all := true
+	for _, r := range list {
+		var p string
+		if r.placement == string(domain.PlacementConfigMerge) {
+			var rel string
+			_ = s.DB.QueryRow(`SELECT relative_path FROM installation_files WHERE installation_id=? LIMIT 1`, r.id).Scan(&rel)
+			section, _ := agent.MCPSpecOf(r.agentID)
+			server := strings.TrimPrefix(rel, section+".")
+			name := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "_").Replace(server)
+			p = filepath.Join(filepath.Dir(r.target), ".agenthub-mcp-"+name+".json")
+		} else {
+			dir := r.target
+			if st, err := os.Stat(dir); err == nil && !st.IsDir() {
+				dir = filepath.Dir(dir)
+			}
+			p = filepath.Join(dir, ".agenthub-installation.json")
+		}
+		if _, err := os.Stat(p); err != nil {
 			all = false
 		}
 	}

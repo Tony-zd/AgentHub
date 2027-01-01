@@ -519,10 +519,13 @@ func (s *Service) commit(plan *Plan, opt Options, opID string) (string, error) {
 	mirrorDir := filepath.Join(s.Cfg.ResolvedPaths().Backups, "installations")
 	_ = os.MkdirAll(mirrorDir, 0o755)
 	_ = os.WriteFile(filepath.Join(mirrorDir, instID+".json"), mustJSON(sidecar), 0o644)
+	// 不可变安装快照清单（回滚寻址与备份引用保护用）
+	_ = writeSnapshotManifest(s.Cfg.ResolvedPaths().Backups, buildSnapshotManifest(ws, instID, opID, plan, nil))
 	return instID, nil
 }
 
 // writeSidecar 在目标安装根目录写只读边车 .agenthub-installation.json（06 §12）。
+// Windows 下只读属性文件再次写入会 ACCESS_DENIED：写前先去掉只读属性。
 func writeSidecar(targetRoot string, payload map[string]any) error {
 	if targetRoot == "" {
 		return nil
@@ -533,7 +536,22 @@ func writeSidecar(targetRoot string, payload map[string]any) error {
 		dir = filepath.Dir(dir)
 	}
 	p := filepath.Join(dir, ".agenthub-installation.json")
-	return os.WriteFile(p, mustJSON(payload), 0o444)
+	return writeSidecarFile(p, payload)
+}
+
+// writeSidecarFile 写边车文件（先解除只读属性，再写 0o444）。
+func writeSidecarFile(p string, payload map[string]any) error {
+	_ = os.Chmod(p, 0o644)
+	if err := os.WriteFile(p, mustJSON(payload), 0o444); err != nil {
+		return err
+	}
+	return nil
+}
+
+// configSidecarPath 返回 config_merge 安装的边车路径（按 server 维度唯一，避免同配置文件多 server 互相覆盖）。
+func configSidecarPath(cfgDir, server string) string {
+	name := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "_").Replace(server)
+	return filepath.Join(cfgDir, ".agenthub-mcp-"+name+".json")
 }
 
 // rollback 补偿：恢复备份、删除已创建文件（06 §5）。

@@ -192,132 +192,206 @@ func (s *Service) restoreBackup(backupRef, target string) error {
 }
 
 // Rollback 回滚到指定历史快照（06 §8）。
-// 支持 --to-operation / --to-version 寻址；无参数回到上一个成功快照。
-func (s *Service) Rollback(assetID, toOperation, toVersion string) (*PlanResult, error) {
-	// 找当前 active 安装
-	var curInstID, curVersion string
-	err := s.DB.QueryRow(`SELECT id, version FROM installations WHERE asset_id=? AND workspace_id=? AND status='installed' ORDER BY installed_at DESC, rowid DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID).Scan(&curInstID, &curVersion)
-	if err != nil {
-		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "no installed installation for asset %q", assetID)
-	}
-	// 解析目标快照：优先 to-operation → 找该 op 的备份目录；否则 to-version → 找历史版本
-	bakRoot := s.Cfg.ResolvedPaths().Backups
-	var snapDir string
-	if toOperation != "" {
-		snapDir = filepath.Join(bakRoot, toOperation)
-		if _, err := os.Stat(snapDir); err != nil {
-			return nil, errors.New(errors.CodeRollbackUnavail, map[string]any{"asset_id": assetID, "target_version": toVersion, "available": s.availableSnapshots(assetID)})
-		}
-	} else if toVersion != "" {
-		// 找对应版本的历史 operation（install/update 的 backup 目录以 op-id 命名，按版本无法直接映射）
-		// 退化：使用最近一个包含该版本资产文件的备份目录
-		snapDir = s.findBackupForVersion(assetID, toVersion)
-		if snapDir == "" {
-			return nil, errors.New(errors.CodeRollbackUnavail, map[string]any{"asset_id": assetID, "target_version": toVersion, "available": s.availableSnapshots(assetID)})
-		}
-	} else {
-		// 默认：上一个成功快照（取最近一次非当前安装的 backup 目录）
-		snapDir = s.findLatestBackup()
-		if snapDir == "" {
-			return nil, errors.New(errors.CodeRollbackUnavail, map[string]any{"asset_id": assetID, "target_version": curVersion, "available": s.availableSnapshots(assetID)})
-		}
-	}
-	opID := newOperationID(string(domain.OpTypeRollback))
-	j, err := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
+//
+// 寻址语义：
+//   - --to-operation <op>：回到该操作提交完成后的目标状态（从不可变快照清单取版本与 revision；
+//     历史无清单时从 operations.input_snapshot 的 Plan 还原）；
+//   - --to-version <ver> ：回到该资产曾安装过的指定版本快照；
+//   - 缺省               ：回到当前安装之前的上一个成功快照（排除当前 version+revision）。
+//
+// 执行复用 Update 引擎：按目标 Git commit 物化完整文件集（含新增/删除文件差异），
+// 备份当前被覆盖/删除文件、同卷 staging、post-validate、更新既有 Installation（保持 installed 状态）
+// 并重写边车与快照清单。回滚前检查漂移；当前托管文件被修改且未传 confirm → SECURITY_BLOCKED。
+// 目标快照不可物化（如 Git 对象已不存在）→ ROLLBACK_SNAPSHOT_UNAVAILABLE 并列出可用快照。
+func (s *Service) Rollback(assetID, toOperation, toVersion string, confirm bool) (*PlanResult, error) {
+	cur, err := s.ActiveInstallation(assetID)
 	if err != nil {
 		return nil, err
 	}
-	defer j.Close()
-	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := s.DB.Exec(`INSERT INTO operations (id, workspace_id, operation_type, status, started_at, journal_path) VALUES (?,?,?,?,?,?)`,
-		opID, s.Cfg.Workspace.ID, string(domain.OpTypeRollback), string(domain.OpPlanned), now, j.Path()); err != nil {
+	var placement string
+	if err := s.DB.QueryRow(`SELECT placement FROM installations WHERE id=?`, cur.ID).Scan(&placement); err != nil {
 		return nil, err
 	}
-	res := &PlanResult{OperationID: opID, State: string(domain.OpPlanned)}
-	_ = j.Append(journal.Entry{Step: "rollback_plan", StateAfter: string(domain.OpStaged), Payload: map[string]any{"snapshot": snapDir}})
-	// 还原备份目录中的文件到其原目标：从 installation_files 读取目标路径映射
-	rows, err := s.DB.Query(`SELECT target_path, relative_path FROM installation_files WHERE installation_id=? AND ownership_status NOT IN ('released','unmanaged')`, curInstID)
-	if err != nil {
-		return res, err
+	if placement != string(domain.PlacementFileTree) {
+		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "asset %q is not a file_tree installation", assetID)
 	}
-	type pair struct{ target, rel string }
-	var pairs []pair
+	targetRoot, err := pathnorm.Canonical(cur.TargetPath)
+	if err != nil {
+		return nil, errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "target", "value": cur.TargetPath})
+	}
+	snaps := listAssetSnapshots(s.Cfg.ResolvedPaths().Backups, s.Cfg.Workspace.ID, assetID, cur.TargetPath)
+	available := func() []string {
+		ids := make([]string, 0, len(snaps))
+		for _, sn := range snaps {
+			ids = append(ids, sn.OperationID)
+		}
+		return ids
+	}
+	unavail := func() error {
+		return errors.New(errors.CodeRollbackUnavail, map[string]any{
+			"asset_id": assetID, "target_version": toVersion, "to_operation": toOperation, "available": available(),
+		})
+	}
+	var target *SnapshotManifest
+	switch {
+	case strings.TrimSpace(toOperation) != "":
+		for _, sn := range snaps {
+			if sn.OperationID == toOperation {
+				target = sn
+				break
+			}
+		}
+		if target == nil {
+			target = s.snapshotFromOperation(assetID, toOperation)
+		}
+		if target == nil {
+			return nil, unavail()
+		}
+	case strings.TrimSpace(toVersion) != "":
+		for _, sn := range snaps {
+			if sn.Version == toVersion {
+				target = sn
+				break
+			}
+		}
+		if target == nil {
+			return nil, unavail()
+		}
+	default:
+		for _, sn := range snaps {
+			if sn.Version == cur.Version && sn.Revision == cur.Revision {
+				continue // 跳过当前态，回到上一个成功快照
+			}
+			target = sn
+			break
+		}
+		if target == nil {
+			return nil, unavail()
+		}
+	}
+	if target.Version == cur.Version && target.Revision == cur.Revision {
+		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "version", "value": target.Version},
+			"asset %q is already at version %s", assetID, target.Version)
+	}
+	if target.RevisionKind == "" {
+		target.RevisionKind = string(domain.RevGitCommit)
+	}
+
+	// 当前文件清单
+	rows, qerr := s.DB.Query(`SELECT relative_path, target_path, installed_sha256, write_mode, IFNULL(backup_ref,''), ownership_status
+		FROM installation_files WHERE installation_id=?`, cur.ID)
+	if qerr != nil {
+		return nil, qerr
+	}
+	oldByTarget := map[string]oldFileRow{}
+	var oldRows []oldFileRow
 	for rows.Next() {
-		var p pair
-		if err := rows.Scan(&p.target, &p.rel); err != nil {
+		var f oldFileRow
+		if err := rows.Scan(&f.rel, &f.target, &f.installed, &f.writeMode, &f.backupRef, &f.own); err != nil {
 			rows.Close()
-			return res, err
+			return nil, err
 		}
-		pairs = append(pairs, p)
+		oldRows = append(oldRows, f)
+		oldByTarget[mustCasefold(f.target)] = f
 	}
 	rows.Close()
-	restored := 0
-	for _, p := range pairs {
-		src := filepath.Join(snapDir, filepath.FromSlash(p.rel))
-		b, err := os.ReadFile(src)
-		if err != nil {
+
+	// 漂移检查（06 §8）
+	var drift []string
+	for _, f := range oldRows {
+		if f.own == string(domain.OwnReleased) || f.own == string(domain.OwnUnmanaged) {
 			continue
 		}
-		if err := os.WriteFile(p.target, b, 0o644); err != nil {
-			s.setOpStatus(opID, domain.OpRecoveryRequired)
-			res.State = string(domain.OpRecoveryRequired)
-			return res, errors.Wrap(errors.CodeRollbackFailed, map[string]any{"operation_id": opID, "backup_ref": snapDir}, err)
+		b, rerr := os.ReadFile(f.target)
+		if rerr != nil {
+			continue // missing 不算漂移
 		}
-		restored++
+		if sha256Hex(b) != f.installed {
+			drift = append(drift, f.rel)
+		}
 	}
-	_, _ = s.DB.Exec(`UPDATE installations SET status='rolled_back' WHERE id=?`, curInstID)
-	_ = j.Append(journal.Entry{Step: "rollback_done", StateAfter: string(domain.OpCommitted), Payload: map[string]any{"restored": restored}})
-	s.setOpStatus(opID, domain.OpCommitted)
-	s.finishOp(opID, domain.OpCommitted, "")
-	res.State = string(domain.OpCommitted)
-	return res, nil
-}
+	if len(drift) > 0 && !confirm {
+		return nil, errors.New(errors.CodeSecurityBlocked, map[string]any{"policy": "modified_file_protection", "source_id": cur.ID})
+	}
 
-func (s *Service) availableSnapshots(assetID string) []string {
-	rows, err := s.DB.Query(`SELECT operation_id FROM operation_installations WHERE installation_id IN (SELECT id FROM installations WHERE asset_id=?)`, assetID)
-	if err != nil {
-		return []string{}
+	// 从来源仓库目标 commit 物化完整文件集
+	mFiles, cleanup, merr := s.materializeVersionFiles(cur.SourceID, assetID, target.Version, target.Revision, targetRoot)
+	if merr != nil {
+		return nil, errors.New(errors.CodeRollbackUnavail, map[string]any{
+			"asset_id": assetID, "target_version": target.Version, "to_operation": toOperation,
+			"available": available(), "reason": merr.Error(),
+		})
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var op string
-		rows.Scan(&op)
-		out = append(out, op)
-	}
-	if out == nil {
-		out = []string{}
-	}
-	return out
-}
+	defer cleanup()
 
-func (s *Service) findBackupForVersion(assetID, version string) string {
-	// 简化：返回 backups 下最近一个目录（版本映射在真实实现中由 snapshot 表提供）
-	return s.findLatestBackup()
-}
-
-func (s *Service) findLatestBackup() string {
-	root := s.Cfg.ResolvedPaths().Backups
-	ents, err := os.ReadDir(root)
-	if err != nil {
-		return ""
+	newFiles := make([]FileSpec, 0, len(mFiles))
+	seen := map[string]string{}
+	changed, added, removedRel := []string{}, []string{}, []string{}
+	for _, f := range mFiles {
+		tp, cerr := pathnorm.Canonical(filepath.Join(targetRoot, f.RelPath))
+		if cerr != nil || !pathnorm.Contains(targetRoot, tp) {
+			return nil, errors.New(errors.CodePathEscapeDetected, map[string]any{"target_path": f.TargetPath, "allowed_root": targetRoot})
+		}
+		if msg := pathnorm.ValidateLexical(tp); msg != "" {
+			return nil, errors.Newf(errors.CodePathEscapeDetected, map[string]any{"target_path": tp, "allowed_root": targetRoot}, "invalid target path: %s", msg)
+		}
+		cf := mustCasefold(tp)
+		if prev, ok := seen[cf]; ok {
+			return nil, errors.New(errors.CodePathCasefoldCollision, map[string]any{"paths": []string{prev, tp}})
+		}
+		seen[cf] = tp
+		if owner, oerr := s.targetOwner(tp, assetID, cur.SourceID); oerr == nil && owner != "" && owner != cur.ID {
+			return nil, errors.New(errors.CodeTargetOwnedByOther, map[string]any{"target_path": tp, "owner_installation_id": owner})
+		}
+		f.TargetPath = tp
+		old, inOld := oldByTarget[cf]
+		if inOld {
+			f.WriteMode = old.writeMode
+			src, rerr := os.ReadFile(f.SourcePath)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if sha256Hex(src) != old.installed {
+				changed = append(changed, filepath.ToSlash(f.RelPath))
+			}
+		} else {
+			if _, serr := os.Stat(tp); serr == nil {
+				f.WriteMode = string(domain.WriteOverwritten)
+			} else {
+				f.WriteMode = string(domain.WriteCreated)
+			}
+			added = append(added, filepath.ToSlash(f.RelPath))
+		}
+		newFiles = append(newFiles, f)
 	}
-	var latest string
-	var latestTime time.Time
-	for _, e := range ents {
-		if !e.IsDir() || e.Name() == "installations" {
+	var removed []oldFileRow
+	for _, f := range oldRows {
+		if f.own == string(domain.OwnReleased) || f.own == string(domain.OwnUnmanaged) {
 			continue
 		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if info.ModTime().After(latestTime) {
-			latestTime = info.ModTime()
-			latest = filepath.Join(root, e.Name())
+		if _, ok := seen[mustCasefold(f.target)]; !ok {
+			removed = append(removed, f)
+			removedRel = append(removedRel, f.rel)
 		}
 	}
-	return latest
+
+	res := &UpdateResult{
+		AssetID: assetID, FromVersion: cur.Version, ToVersion: target.Version,
+		FromRevision: cur.Revision, ToRevision: target.Revision,
+		InstallationID: cur.ID, Changed: changed, Added: added, Removed: removedRel,
+		Drift: drift, Warnings: s.compatWarnings(cur.SourceID),
+	}
+	ures, uerr := s.executeUpdate(res, cur, newFiles, removed, oldByTarget, targetRoot, cur.SourceID,
+		target.Version, target.Revision, target.RevisionKind, target.ContentHash,
+		UpdateOptions{AssetID: assetID, SourceID: cur.SourceID, Confirm: confirm}, string(domain.OpTypeRollback))
+	if uerr != nil {
+		return nil, uerr
+	}
+	out := &PlanResult{OperationID: ures.OperationID, InstallationID: cur.ID, State: ures.State}
+	if out.State == "" {
+		out.State = string(domain.OpCommitted)
+	}
+	return out, nil
 }
 
 // VerifyDrift 检查安装文件漂移（doctor 用）。

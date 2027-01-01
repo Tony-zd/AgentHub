@@ -2,9 +2,11 @@
 
 AgentHub 是运行于个人 Windows 设备上的 **AI 资产与工作流管理器**（CLI 优先）。
 它统一登记个人项目、连接多个 Git 资产来源、索引跨项目可复用资产（Skill / Rule / Prompt / MCP / Workflow 等），
-并通过适配器把资产**托管式**安装到指定 Agent 环境（首个适配器：Codex）。
+并通过适配器把资产**托管式**安装到指定 Agent 环境（WorkBuddy / Trae / CodeBuddy 优先，Codex 兼容，DSH 仅探测）。
 
 > AgentHub 是管理控制平面，不是新的 AI Agent；不替代 Git、OpenSpec、Spec Kit、UFG 或具体 Agent 产品。
+
+完整使用手册（步骤、注意点与限制）：[docs/manual.md](docs/manual.md)。
 
 ## 快速开始
 

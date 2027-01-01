@@ -1,0 +1,484 @@
+# AgentHub 使用手册
+
+适用版本：**0.1.0**（CLI：`agenthub`）。平台：Windows 优先（PowerShell / CMD 均可，Git Bash 亦可）。
+
+AgentHub 是本地运行的 **AI 资产与工作流控制平面**：登记项目、接入多个 Git 资产源、索引 Skill / MCP / Workflow 等资产，并把资产**托管式**安装到 Agent 平台目录，同时记录文件所有权与操作日志。
+
+它不是新的 AI Agent，不替代 Git、OpenSpec、UFG，也不做任务调度。
+
+---
+
+## 1. 边界与事实来源
+
+| 项 | 说明 |
+|---|---|
+| 事实来源 | Git 资产仓库、`config.yaml`、资产 Manifest（`agenthub.yaml`） |
+| SQLite | 仅作本地索引与操作状态库（`agenthub.db`），原则上可从来源与配置重建 |
+| 写操作 | 安装 / 更新 / 卸载 / 回滚 / 配置合并，全部经过生命周期服务并写入 Operation 与 journal |
+| 外部执行 | 只有 `workflow run` 会调用外部命令，且必须单次授权（`--authorize --digest`） |
+
+---
+
+## 2. 目标平台与适配状态
+
+| `--target` | 用户级技能目录 | MCP 配置文件 | 配置形态 | 状态 |
+|---|---|---|---|---|
+| `workbuddy` | `~/.workbuddy/skills/<id>/SKILL.md` | `~/.workbuddy/mcp.json` | JSON `mcpServers` | 用户级已核实 |
+| `trae` | `~/.trae/skills/<id>/SKILL.md` | `%APPDATA%/Trae CN/User/mcp.json` | JSON `mcpServers` | 用户级已核实（Trae CN 通道） |
+| `codebuddy` | `~/.codebuddy/skills/<id>/SKILL.md` | `~/.codebuddy/mcp.json` | JSON `mcpServers` | 用户级已核实 |
+| `codex` | `~/.codex/skills/<id>` | `~/.codex/config.toml` | TOML `mcp_servers` | 兼容适配器 |
+| `dsh` | 未发现约定 | 未发现约定 | — | **仅探测**（`probe_only=true`，安装返回 `ENV_UNAVAILABLE`） |
+
+- `--target` 解析顺序：`--target` 显式指定 → `config.yaml` 的 `defaults.agent` → 自动探测第一个「已探测且非 probe-only」的平台，优先级 `workbuddy > trae > codebuddy > codex > dsh`。
+- 项目级目标目录为约定值（`<project>/.workbuddy/skills` 等），**尚未真机验证**；平台是否需要重启才能识别新技能也未验证。
+- 测试/自定义注入环境变量：`AGENTHUB_<PLATFORM>_SKILLS_OVERRIDE`、`AGENTHUB_<PLATFORM>_CONFIG_OVERRIDE`、`AGENTHUB_<PLATFORM>_HOME_OVERRIDE`（`AGENTHUB_CODEX_SKILLS_OVERRIDE` 兼容保留）。
+
+---
+
+## 3. 安装与构建
+
+### 3.1 直接使用
+
+仓库已附带构建好的二进制：
+
+```text
+agenthub/bin/agenthub.exe
+```
+
+可以把 `bin` 加入 `PATH`，或直接写全路径调用。验证：
+
+```powershell
+agenthub version
+agenthub --help
+```
+
+### 3.2 从源码构建
+
+需要 Go **≥ 1.26**（`go.mod` 的 `go` 指令为最低可构建版本）。
+
+```bash
+go build -o bin/agenthub.exe ./cmd/agenthub
+go test ./...
+bash scripts/check-go-mod.sh     # 版本/模块/格式/vet/双平台构建门禁
+```
+
+### 3.3 隔离一套工作区（推荐先试用）
+
+默认配置在 `%USERPROFILE%\.agenthub\config.yaml`，数据库、缓存、备份、日志、operations 都在同一目录下。
+用 `--config` 可把整套状态放到指定目录：
+
+```powershell
+agenthub --config D:\tmp\agenthub-try\config.yaml init
+agenthub --config D:\tmp\agenthub-try\config.yaml env list
+agenthub --config D:\tmp\agenthub-try\config.yaml asset source add s1 --url https://github.com/you/assets.git
+```
+
+`--config` 显式指定时，`agenthub.db`、`cache/`、`backups/`、`staging/`、`logs/`、`operations/`、`workspace/` 全部落在该配置目录下。
+
+---
+
+## 4. 首次使用流程（按顺序执行）
+
+### 步骤 1：初始化工作区
+
+```powershell
+agenthub init
+# 可选：另选配置位置
+agenthub --config D:\tmp\agenthub-try\config.yaml init
+```
+
+- 幂等：已存在 `config.yaml` 时保留用户改动；`--force` 才按默认值重写配置。
+- 会创建目录结构并初始化 SQLite（含迁移 v1–v3）。
+
+### 步骤 2：确认目标平台可用
+
+```powershell
+agenthub env list
+agenthub env inspect workbuddy
+agenthub env doctor
+```
+
+关注 `detected=true` 且 `probe_only=false`。若目标平台未安装或目录不存在，安装阶段会返回 `ENV_UNAVAILABLE`（退出码 7），**不会猜测路径**。
+
+### 步骤 3：准备资产仓库
+
+在 Git 仓库里每个资产一个独立目录，目录根部放 `agenthub.yaml`（`kind: asset`）。最小示例（Skill）：
+
+```yaml
+schema_version: 1
+kind: asset
+id: ai-coding-quality-acceptance     # 小写 kebab-case
+name: AI Coding Quality Acceptance
+version: 1.0.0                        # SemVer
+type: skill                           # skill | mcp | rule | prompt | agent_profile | workflow | template | script
+description: Multi-dimensional quality acceptance for AI-generated code.
+entrypoints:
+  skill: SKILL.md
+```
+
+同目录放 `SKILL.md` 等资产文件。发现规则：扫描最多 8 层，忽略 `.git`、`node_modules` 等目录；无 `kind` 的旧 Manifest 会按资产推断并发出 warning。
+
+### 步骤 4：注册资产源
+
+```powershell
+agenthub asset source add personal-ai-assets --url https://github.com/you/personal-ai-assets.git --branch main
+```
+
+- 仅支持 `git` 源；URL 中**不得包含凭据**（`user:pass@` 会返回 `URL_CONTAINS_CREDENTIALS`，退出码 4），私有仓库请使用 Git Credential Manager。
+- 本地检出目录为 `<config-dir>/cache/sources/<source-id>`。
+
+### 步骤 5：确认来源信任
+
+```powershell
+agenthub asset source trust personal-ai-assets trusted
+```
+
+`trust` 取值：`trusted` / `untrusted` / `unknown`。新注册来源默认 `unknown`；**安装、更新、MCP 写入前要求 `trusted`**（或在配置中显式设置 `security.allow_untrusted_sources: true`），否则返回 `SECURITY_BLOCKED`（退出码 8）。
+
+### 步骤 6：同步并建立索引
+
+```powershell
+agenthub asset source sync personal-ai-assets
+# 或同步全部已启用来源
+agenthub asset source sync --all
+```
+
+同步会：`git fetch` → 将本地分支硬重置到 `origin/<branch>` → 记录当前 commit → 扫描 Manifest → 重建该来源的资产索引与 workflow 登记。
+
+注意：
+
+- 同步失败保留旧索引与旧快照，不会破坏上一次有效索引。
+- 同一 `(来源, 资产, 版本)` 绑定到不同 commit 会被不可变约束拒绝（`ASSET_VERSION_IMMUTABLE_VIOLATION`，退出码 5）；**改内容必须升版本号**。
+- 索引记录的 `content_hash` 按原始字节计算，不做换行归一；同时记录当时生效的 `core.autocrlf` 到 `eol_policy`，可通过 `asset info` 查看。
+
+### 步骤 7：查询资产
+
+```powershell
+agenthub asset list
+agenthub asset search "quality acceptance"
+agenthub asset info ai-coding-quality-acceptance
+agenthub asset validate
+```
+
+- 同一资产 ID 出现在多个来源时不会静默选择，安装必须带 `--source`，否则报 `ASSET_SOURCE_AMBIGUOUS`（退出码 5）。
+- 同一来源内同 ID 重复属于来源校验失败。
+
+### 步骤 8：预演并安装
+
+```powershell
+agenthub asset install ai-coding-quality-acceptance --source personal-ai-assets --target workbuddy --scope global --dry-run
+agenthub asset install ai-coding-quality-acceptance --source personal-ai-assets --target workbuddy --scope global
+```
+
+- `--dry-run` 只生成计划（列出每个文件的 `created` / `overwritten` 与冲突），**不写盘**。
+- 不带 `--target` 时按第 2 节顺序自动探测平台；未知平台返回退出码 2。
+- 目标路径规则：`<平台技能根>/<asset-id>/<资产内相对路径>`（global）；项目级为 `<project>/.<platform>/skills/<asset-id>/...`（`--scope project --project <path>`）。
+- 同路径被其它安装占用时返回 `TARGET_PATH_OWNED_BY_OTHER_INSTALLATION`（退出码 5）；确认接管可加 `--force-take-ownership`。
+- 当前 `asset install` **没有交互式确认**：直接执行，写操作记录为 Operation；`--yes` 只被接受，不会跳过任何安全校验。建议先 `--dry-run`。
+
+### 步骤 9：查看安装记录与自检
+
+```powershell
+agenthub installation list
+agenthub installation info ai-coding-quality-acceptance
+agenthub governance check
+agenthub doctor
+```
+
+---
+
+## 5. 命令参考
+
+### 5.1 全局参数
+
+```text
+--config <path>       指定 config.yaml（同时隔离整套状态目录）
+--workspace <path>     覆盖 workspace root
+--output text|json     输出格式（JSON 为统一信封 schema_version/ok/command/data/warnings/error）
+--no-color             禁用颜色
+--verbose              诊断输出到 stderr
+--yes                  跳过交互确认（不跳过安全校验）
+```
+
+### 5.2 工作区
+
+| 命令 | 说明 |
+|---|---|
+| `agenthub init [--force]` | 初始化配置、目录与数据库（幂等） |
+| `agenthub version` | 版本信息 |
+| `agenthub workspace info` | 工作区信息 |
+| `agenthub workspace validate` | 校验配置与目录 |
+| `agenthub workspace restore --from <backup.db>` | 从备份恢复数据库：先只读校验备份（SQLite + `schema_migrations` 且版本不超前）→ 当前库另存 `<db>.pre-restore-<ts>` → 原子替换 → 重开迁移验证 |
+| `agenthub doctor` | 配置、目录、数据库、来源、治理检查汇总 |
+
+### 5.3 项目
+
+| 命令 | 说明 |
+|---|---|
+| `agenthub project add <path> [--name --type --description --tags]` | 注册项目；`--type`：`software` / `documentation` / `knowledge` / `automation` / `research` / `other`（默认 `other`） |
+| `agenthub project list` / `info <id>` | 列表 / 详情 |
+| `agenthub project update <id> [--name --type --description]` | 修改元数据 |
+| `agenthub project relocate <id> --path <new-path>` | 项目路径移动后重定位 |
+| `agenthub project remove <id>` | 只删除索引，不删除项目目录 |
+| `agenthub project doctor <id>` | 检查项目声明与安装一致性 |
+
+项目根目录可放 `kind: project` 的 `agenthub.yaml` 声明资产依赖；本地覆盖文件（`.agenthub/`）只能增删 `assets` 列表或收紧版本约束，不能改 `id` / `type`。
+
+### 5.4 资产来源
+
+| 命令 | 说明 |
+|---|---|
+| `agenthub asset source add <id> --url <url> [--branch main] [--name --priority --type git]` | 注册 Git 源（拒绝含凭据 URL） |
+| `agenthub asset source list` / `info <id>` | 列表 / 详情 |
+| `agenthub asset source sync [id] [--all]` | 同步并重建索引 |
+| `agenthub asset source trust <id> <trusted\|untrusted\|unknown>` | 设置信任级别 |
+| `agenthub asset source enable\|disable <id>` | 启用 / 停用（停用后同步被拒绝） |
+| `agenthub asset source remove <id>` | 移除来源记录 |
+
+### 5.5 资产与安装
+
+| 命令 | 说明 |
+|---|---|
+| `agenthub asset list` / `search [query]` / `info <id>` / `validate` | 索引查询与 Manifest 校验 |
+| `agenthub asset install <id> [--source] [--target] [--scope global\|project] [--project <path>] [--version] [--dry-run] [--force-take-ownership] [--target-path <dir>] [--config-path <file>]` | 托管安装（`--target-path` / `--config-path` 为显式覆盖，主要用于测试或自定义位置） |
+| `agenthub asset update <id> [--source] [--version] [--dry-run] [--confirm]` | 更新到指定版本（默认最新）；用户改过文件需 `--confirm` |
+| `agenthub asset uninstall <id> [--confirm]` | 卸载；用户改过的托管文件默认拒绝（退出码 8），`--confirm` 才删除 |
+| `agenthub asset rollback <id> [--to-operation <op>] [--to-version <v>]` | 从历史备份还原；建议使用 `--to-operation`（见限制说明） |
+| `agenthub installation list` / `info <id>` | 查看安装记录（`info` 接受 installation id 或 asset id） |
+| `agenthub operation list` / `info <id>` | 操作列表与 journal 重放（step → before/after） |
+| `agenthub operation recover [--dry-run]` | 恢复未完成操作（判定表见第 8 节） |
+
+### 5.6 环境、治理、工作流
+
+| 命令 | 说明 |
+|---|---|
+| `agenthub env list` / `inspect <agent>` / `doctor` | 平台探测（目录、版本、能力、`probe_only`、`checked_paths`） |
+| `agenthub governance check` / `report` | 治理检查（配置、来源、冲突、项目声明、未完成操作、漂移、边车、备份占用） |
+| `agenthub workflow list` / `info <id>` | 已登记工作流（来自 `type: workflow` 资产） |
+| `agenthub workflow run <id> [--arg ...] [--dry-run] [--authorize --digest <sha>]` | 单次授权后执行外部命令，见第 9 节 |
+
+---
+
+## 6. 资产 Manifest 与特殊类型
+
+### 6.1 字段
+
+| 字段 | 必需 | 说明 |
+|---|---|---|
+| `schema_version` | 是 | 当前仅支持 `1` |
+| `kind` | 是（新资产） | `asset`；`kind: project` 表示项目声明文件 |
+| `id` | 是 | 小写 kebab-case，3–64 字符 |
+| `name` / `version` / `type` / `description` | 是 | `version` 必须 SemVer；未知 `type` 会索引为 `unknown` 而不阻断整仓 |
+| `entrypoints` | 否 | 入口文件映射；入口文件必须存在且位于资产目录内 |
+| `dependencies` | 否 | 直接依赖（`id` / `source` / `version` / `optional`） |
+| `compatibility` / `tags` / `license` / `authors` / `homepage` / `security` / `install` | 否 | 元数据，未知字段只 warning |
+| `executor` / `requirements` | 仅 workflow | 外部执行器命令名；`entrypoints.workflow` 为传入该命令的入口 |
+| `mcp` | 仅 `type: mcp` | `{server, command, args, env}`，`server` 需匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` |
+
+### 6.2 MCP 资产示例
+
+```yaml
+schema_version: 1
+kind: asset
+id: mcp-filesystem
+name: Filesystem MCP
+version: 1.0.0
+type: mcp
+description: Filesystem MCP server definition.
+mcp:
+  server: filesystem
+  command: npx
+  args: ["-y", "@modelcontextprotocol/server-filesystem", "D:/Projects"]
+  env:
+    TOKEN: "${GITHUB_TOKEN}"   # 保持原文写入配置，不展开、不进日志
+```
+
+### 6.3 Workflow 资产示例
+
+```yaml
+schema_version: 1
+kind: asset
+id: wf-openspec-refine
+name: OpenSpec Refine
+version: 1.0.0
+type: workflow
+description: Run an external spec refinement command.
+executor: openspec
+entrypoints:
+  workflow: run
+requirements:
+  - openspec
+```
+
+---
+
+## 7. 安装语义、数据落点与恢复
+
+### 7.1 两种 placement
+
+| placement | 适用资产 | 行为 |
+|---|---|---|
+| `file_tree` | 除 mcp 外资产 | 把资产目录内普通文件（忽略 `.git`、`node_modules`、符号链接）复制到目标 `<技能根>/<asset-id>/...` |
+| `config_merge` | `type: mcp` | 不复制文件；把 `mcp` 段合并写入 Agent 配置文件（TOML `mcp_servers` 或 JSON `mcpServers`） |
+
+### 7.2 安装事务（10 阶段）
+
+`Resolve → Validate/Plan → 记录 Operation(planned) → Backup → Stage（同卷临时文件） → Verify → Apply（rename 替换） → Post-Validate（读回哈希） → Commit（installation / installation_files / 边车） → Cleanup`
+
+- **journal 先行**：`operations/<op-id>.jsonl` 每条记录先 `fsync`，再执行副作用；apply 的幂等键 = `opID + 规范化目标路径 + 期望前置哈希`。
+- **同卷 staging**：临时文件写在目标父目录（`.agenthub.tmp.<opID>.<序号>`），再 `rename` 替换；跨卷会返回 `CROSS_VOLUME_UNSUPPORTED`。
+- **Commit 失败**：Operation 置 `recovery_required`，保留 journal 与备份，不执行 Cleanup。
+- **边车文件**：安装成功后写只读 `.agenthub-installation.json` 到目标根目录，并在 `backups/installations/<installation-id>.json` 留镜像。
+
+### 7.3 数据落点（默认 `<config-dir>` = `%USERPROFILE%\.agenthub`）
+
+```text
+config.yaml
+agenthub.db
+cache/sources/<source-id>/         # git 检出
+operations/<op-id>.jsonl           # 前瞻日志
+backups/<op-id>/                   # 被覆盖文件 / 更新前快照
+backups/installations/<inst-id>.json
+backups/agenthub-backup-<ts>.db    # 迁移/恢复备份
+staging/  logs/  workspace/
+```
+
+MCP 配置合并的备份在配置文件同目录的 `.agenthub-backups/<opID>.toml|.json`。
+
+### 7.4 卸载 / 更新 / 回滚
+
+- **卸载**：只删除该安装记录中、且哈希仍等于 `installed_sha256` 的文件；用户修改过的文件会拒绝并返回 `SECURITY_BLOCKED`（退出码 8），`--confirm` 才继续。`write_mode=overwritten` 的 MCP 条目在卸载时还原用户原条目（备份可用时）。
+- **更新**：先做漂移检查，输出 `changed / added / removed` 差异；同版本同修订直接 `up_to_date`；新文件若命中其它安装占用仍按冲突拒绝；失败会还原旧文件并回退 Installation 状态。
+- **回滚**：`--to-operation <op-id>` 从对应 `backups/<op-id>/` 还原该次操作备份的文件；`--to-version` 目前通过备份目录启发式匹配，可靠性低于 `--to-operation`；`placement=config_merge` 的回滚**尚未实现**。
+
+### 7.5 未完成操作恢复（`operation recover`）
+
+| journal 最后状态 | 动作 |
+|---|---|
+| `planned` / `backed_up` / `staged` | 标记 `failed`，清理临时文件（目标尚未被替换） |
+| `applied` / `rolling_back` | 已存在安装记录 → `complete_commit`；目标文件与计划一致 → 完成提交；否则 → 从备份回滚；都不行 → `recovery_required`（需人工） |
+| `committed` 但边车缺失 | 补写边车 |
+| `recovery_required` | 仅报告（需人工处理） |
+
+`--dry-run` 只报告不改状态；存在需人工项且非 dry-run 时返回 `RECOVERY_MANUAL_REQUIRED`（退出码 9）。
+
+---
+
+## 8. MCP 配置合并规则
+
+- 目标文件与形态由 Adapter 声明（WorkBuddy / Trae / CodeBuddy：JSON + `mcpServers`；Codex：TOML + `mcp_servers`）。
+- 只写 `<section>.<server>` 的托管键 `command` / `args` / `env`；**其它 server、顶层字段、条目内自定义字段原样保留**（如 Trae 的 `fromGalleryId`）。
+- `env` 中的 `${VAR}` 保持原文写入，不展开、不进入日志。
+- 写入前备份到配置目录 `.agenthub-backups/<opID>.<ext>`；同卷临时文件 + rename 原子写。
+- 写入后的漂移基线 = 托管键规范化 JSON 的 sha256；用户修改过条目后更新/卸载需 `--confirm`（退出码 8）。
+- 卸载时：`write_mode=created` 删除托管键，条目无其它键则移除整个 server；`write_mode=overwritten` 且备份可用则还原用户原定义。
+- 写配置记录为 `operation_type=config_write` 的 Operation。
+- **已知限制**：配置解析/回写使用 go-toml v2 / encoding/json，TOML 文件中的注释会在写回后丢失（语义字段保留）。
+
+---
+
+## 9. workflow run 的授权模型
+
+```powershell
+agenthub workflow run wf-openspec-refine --dry-run --arg refine
+# 输出包含 command / work_dir / command_digest
+agenthub workflow run wf-openspec-refine --arg refine --authorize --digest <上一步的 digest>
+```
+
+- 未授权调用：打印命令、工作目录与 `command_digest`，返回 `EXECUTE_AUTH_REQUIRED`（退出码 8），不创建 Operation、不执行。
+- 授权是**单次**的，绑定本次命令哈希；`--yes` 不能替代，也不写入配置。
+- 无论成功失败都会记录一条 `workflow_run` Operation、journal 与审计事件；外部命令非零退出时 Operation 记为 `failed`，CLI 仍返回结果对象（含 `exit_code`、`stdout`/`stderr` 截断、耗时）。
+- 命令构造：`<executor> [entrypoint] [--arg ...]`，工作目录 = 工作流资产目录。
+- **提醒**：目前不会预先检查 executor 是否存在；找不到命令会以普通执行失败记录（不是 `ENV_UNAVAILABLE`）。
+
+---
+
+## 10. 自检与治理
+
+```powershell
+agenthub doctor
+agenthub governance check --output json
+```
+
+`governance check` 当前包含：配置 schema 校验、来源同步状态、来源本地目录存在性、来源 trust、跨源同 ID 冲突（`identity_conflict`）、项目声明资产是否已安装、未完成 Operation、托管文件哈希漂移、边车文件、备份目录与占用（对比 `backup_max_bytes`，默认 2 GiB）、资产索引数量。
+
+`doctor` 在治理检查之外还检查配置目录、数据库等基础项。**注意**：来源未设为 `trusted` 时 `doctor` 会报失败（这是策略提示，不是程序错误）。
+
+---
+
+## 11. 退出码与常见错误
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 成功 |
+| 1 | 通用错误 |
+| 2 | 参数 / 用法错误（未知命令、未知 target、非法参数） |
+| 3 | 配置 / Schema / 数据库迁移错误 |
+| 4 | 来源同步或解析错误（含 `URL_CONTAINS_CREDENTIALS`） |
+| 5 | 资产冲突或依赖错误（含 `ASSET_VERSION_IMMUTABLE_VIOLATION`、`TARGET_PATH_OWNED_BY_OTHER_INSTALLATION`） |
+| 6 | 安装 / 回滚错误（含 `CROSS_VOLUME_UNSUPPORTED`、`TARGET_FILE_LOCKED`） |
+| 7 | 环境不满足（`ENV_UNAVAILABLE`，含 DSH 等 probe-only 平台） |
+| 8 | 安全策略阻止（`SECURITY_BLOCKED`、`EXECUTE_AUTH_REQUIRED`、`PATH_ESCAPE_DETECTED`） |
+| 9 | 需要恢复 / 人工处理（`RECOVERY_REQUIRED`、`RECOVERY_MANUAL_REQUIRED`） |
+
+常用错误处理：
+
+| 错误码 | 常见原因 | 处理 |
+|---|---|---|
+| `ENV_UNAVAILABLE` | 目标平台未探测到；或选择了 DSH | `env list` / `env inspect <agent>` 确认目录与配置；DSH 需先锚定资产落点 |
+| `SECURITY_BLOCKED` | 来源未 trusted；用户修改过托管文件；来源被停用 | `asset source trust <id> trusted`；或 `--confirm`；或启用来源 |
+| `TARGET_PATH_OWNED_BY_OTHER_INSTALLATION` | 目标路径已被其它安装占用 | 先卸载占用方，或确认后 `--force-take-ownership` |
+| `ASSET_VERSION_IMMUTABLE_VIOLATION` | 同版本号内容变化（commit 变了） | 提升 Manifest 版本号后重新提交、同步 |
+| `ASSET_SOURCE_AMBIGUOUS` | 同 ID 资产存在于多个来源 | 安装时显式 `--source <id>` |
+| `SOURCE_SYNC_FAILED` | 网络 / 凭据 / 分支名错误 | 在缓存目录手动执行 `git fetch` 检查；确认 URL 不含凭据、Git 凭据管理器可用 |
+| `RECOVERY_MANUAL_REQUIRED` | 未完成操作无法自动判定 | 看 `operation info <id>` 的 journal，再人工处理；`operation recover --dry-run` 先预演 |
+| `DB_MIGRATION_FAILED` | 数据库损坏或迁移失败 | 用 `workspace restore --from backups/agenthub-backup-<ts>.db` 恢复 |
+
+所有命令加 `--output json` 返回统一信封；错误时 `error.code` / `error.exit_code` / `error.details` 可用于脚本判断。
+
+---
+
+## 12. 注意事项与已知限制
+
+1. **先 dry-run 再写盘**：`asset install` / `asset update` 当前没有交互确认，`--dry-run` 是唯一预演手段；`--yes` 不跳过任何安全校验。
+2. **信任是写操作前置**：新来源默认 `unknown`，安装 / 更新 / 配置写入会被阻止；同步本身允许但会带 warning。
+3. **版本不可变**：同版本改内容必须升版本号，否则同步直接失败（退出码 5）。
+4. **路径与换行**：Windows 上路径按大小写不敏感比较，词法非法（尾点/空格/保留设备名）在计划阶段拒绝；`content_hash` 依赖 checkout 换行策略，跨机器复现请在仓库加 `.gitattributes` 固定 EOL，并用 `asset info` 查 `eol_policy`。
+5. **回滚限制**：`--to-operation` 是可靠入口；首次安装只备份了“原本已存在的文件”，若全部是新建文件则没有可还原的历史内容；`--to-version` 为启发式匹配；`config_merge` 安装的回滚尚未实现。
+6. **DSH 仅探测**：`~/.dsh` 未发现文件式 skill/MCP 约定，安装会被拒绝；需要打开客户端确认资产格式后再接入。
+7. **项目级目标未实测**：项目级技能目录与 MCP 配置路径目前是约定值；平台是否需要重启或刷新才识别新技能未验证。
+8. **并发**：没有跨进程互斥锁；避免同时运行多个写同一目标目录的 agenthub 进程（唯一索引与 rename 只能兜底）。
+9. **备份保留范围**：安装/更新后按 `backup_max_count`（默认 10）与 `backup_max_bytes`（默认 2 GiB）清理 `backups/<opID>/`；MCP 的 `.agenthub-backups/` 与迁移备份 `agenthub-backup-*.db` 不参与轮转。
+10. **Workflow 执行器**：不预检 executor 是否存在，也不实现工作流编排；只记录调用结果。
+11. **MCP 配置文件**：TOML 注释会丢失；JSON 会按 2 空格缩进重排。
+12. **依赖**：目前只做直接依赖记录与索引，没有完整传递闭包求解；复杂依赖需要人工确认。
+
+---
+
+## 13. 快速复盘（一屏版）
+
+```powershell
+# 1) 初始化与平台确认
+agenthub init
+agenthub env list
+
+# 2) 接入资产源并索引
+agenthub asset source add personal-ai-assets --url https://github.com/you/personal-ai-assets.git --branch main
+agenthub asset source trust personal-ai-assets trusted
+agenthub asset source sync --all
+agenthub asset search "quality acceptance"
+
+# 3) 预演并安装到 WorkBuddy（或 --target trae / codebuddy / codex；留空自动探测）
+agenthub asset install ai-coding-quality-acceptance --source personal-ai-assets --target workbuddy --scope global --dry-run
+agenthub asset install ai-coding-quality-acceptance --source personal-ai-assets --target workbuddy --scope global
+
+# 4) 验证
+agenthub installation list
+agenthub governance check
+
+# 5) 日常：更新 / 卸载 / 恢复
+agenthub asset update ai-coding-quality-acceptance --dry-run
+agenthub asset uninstall ai-coding-quality-acceptance
+agenthub operation list
+agenthub operation recover --dry-run
+```

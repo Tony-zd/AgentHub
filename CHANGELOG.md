@@ -39,3 +39,5 @@
 - environments 快照落库：`env list` / `inspect` / `doctor` 将探测结果 upsert 到 `environments` 表（`detected`/`version`/`snapshot`/`checked_at`）；`governance check` 新增 `agent_env_<id>` 检查（活跃安装的目标平台需 detected 且非 probe-only）
 - `asset sync` 接入真实同步（等价于 `asset source sync --all`），移除占位命令 `newAssetSimpleCmd`
 - 测试：MCP 配置回滚 3 例（按操作/按版本/回滚到首次安装）、workflow 缺失 executor 预检、env 快照持久化与 governance agent_env、`asset sync` 别名
+- 修复：governance 的 file_drift 检查此前对 config_merge 条目用整份配置文件哈希对比 installed_sha256（托管键哈希），会必然误报漂移；改为按平台格式读回托管条目计算哈希
+- 测试：新增 config_merge 治理无假漂移用例

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agenthub.dev/agenthub/internal/domain"
@@ -321,24 +322,43 @@ func (s *Service) findLatestBackup() string {
 
 // VerifyDrift 检查安装文件漂移（doctor 用）。
 func (s *Service) VerifyDrift() ([]map[string]any, error) {
-	rows, err := s.DB.Query(`SELECT installation_id, relative_path, target_path, installed_sha256, IFNULL(observed_sha256,''), ownership_status FROM installation_files`)
+	rows, err := s.DB.Query(`SELECT f.installation_id, f.relative_path, f.target_path, f.installed_sha256, IFNULL(f.observed_sha256,''), f.ownership_status, f.file_type, IFNULL(i.target_agent,'')
+		FROM installation_files f LEFT JOIN installations i ON i.id = f.installation_id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []map[string]any
 	for rows.Next() {
-		var inst, rel, target, installed, observed, own string
-		if err := rows.Scan(&inst, &rel, &target, &installed, &observed, &own); err != nil {
+		var inst, rel, target, installed, observed, own, fileType, targetAgent string
+		if err := rows.Scan(&inst, &rel, &target, &installed, &observed, &own, &fileType, &targetAgent); err != nil {
 			return nil, err
 		}
-		b, err := os.ReadFile(target)
-		cur := ""
-		if err == nil {
-			cur = sha256Hex(b)
+		var cur string
+		missing := false
+		if fileType == "config_entry" {
+			// config_merge 条目的 installed_sha256 是托管键（command/args/env）规范化 JSON 的哈希，
+			// 不是整份配置文件的哈希；漂移检查必须按平台格式读回条目后比较托管键哈希。
+			if _, rerr := os.ReadFile(target); rerr != nil {
+				missing = true
+			} else {
+				spec := specForAgent(targetAgent)
+				if doc, _, perr := readConfigDoc(target, spec.Format); perr == nil {
+					server := strings.TrimPrefix(rel, spec.Section+".")
+					if entry, ok := getMCPServer(doc, spec.Section, server); ok {
+						cur = hashManagedValue(entry)
+					}
+				}
+			}
+		} else {
+			if b, rerr := os.ReadFile(target); rerr != nil {
+				missing = true
+			} else {
+				cur = sha256Hex(b)
+			}
 		}
 		status := own
-		if err != nil {
+		if missing {
 			status = string(domain.OwnMissing)
 		} else if cur != installed {
 			status = string(domain.OwnManagedModified)

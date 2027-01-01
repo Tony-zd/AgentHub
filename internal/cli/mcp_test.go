@@ -465,3 +465,21 @@ func TestMCPConfigMergeRollbackToInstallRemovesEntry(t *testing.T) {
 		t.Errorf("other server lost: %s", content)
 	}
 }
+
+// TestMCPConfigMergeGovernanceNoFalseDrift：config_merge 的安装文件哈希是托管键哈希，
+// 治理检查的 file_drift 必须按条目哈希比较，不能误报整份配置文件漂移。
+func TestMCPConfigMergeGovernanceNoFalseDrift(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	cfgPath, _ := setupMCPEnv(t)
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "install", "mcp-filesystem",
+		"--source", "src-mcp", "--target", "codex", "--scope", "global"); code != 0 {
+		t.Fatalf("install: %s", out)
+	}
+	checks := runGovernanceChecks(t, cfgPath)
+	c, ok := checks["file_drift"]
+	if !ok || !c.OK {
+		t.Errorf("config_merge should not report false file drift: %+v", c)
+	}
+}

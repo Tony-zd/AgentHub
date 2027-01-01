@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -12,10 +13,11 @@ import (
 	"agenthub.dev/agenthub/internal/application/governance"
 	"agenthub.dev/agenthub/internal/config"
 	"agenthub.dev/agenthub/internal/errors"
+	"agenthub.dev/agenthub/internal/infrastructure/database"
 )
 
 // Version 是应用版本（与 schema 版本独立，09 §6）。
-const Version = "0.1.0-dev"
+const Version = "0.1.0"
 
 func newVersionCmd(app *App) *cobra.Command {
 	return &cobra.Command{
@@ -204,6 +206,47 @@ func newWorkspaceCmd(app *App) *cobra.Command {
 			return nil
 		},
 	})
+	var restoreFrom string
+	restore := &cobra.Command{
+		Use:   "restore",
+		Short: "Restore the workspace database from a backup file (--from <backup>)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(restoreFrom) == "" {
+				return errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "from", "value": ""})
+			}
+			c, err := app.loadConfig()
+			if err != nil {
+				return err
+			}
+			paths := c.ResolvedPaths()
+			if _, statErr := os.Stat(restoreFrom); statErr != nil {
+				return errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "from", "value": restoreFrom}, "backup file not found: %s", restoreFrom)
+			}
+			prev, rerr := database.RestoreBackup(paths.Database, restoreFrom)
+			if rerr != nil {
+				return errors.Wrap(errors.CodeDBMigrationFailed, map[string]any{
+					"version": database.SchemaVersion(), "backup_path": restoreFrom, "previous_backup": prev,
+				}, rerr)
+			}
+			// 重开并确保 workspace 行存在（恢复的是旧快照时补齐）
+			db, oerr := app.openDB(c)
+			if oerr != nil {
+				return oerr
+			}
+			db.Close()
+			data := map[string]any{"restored_from": restoreFrom, "database": paths.Database, "previous_backup": prev}
+			if app.Printer.JSON {
+				return app.Printer.PrintJSON(NewEnvelope("workspace.restore", data))
+			}
+			app.Printer.Text("restored %s from %s", paths.Database, restoreFrom)
+			if prev != "" {
+				app.Printer.Text("previous database saved at %s", prev)
+			}
+			return nil
+		},
+	}
+	restore.Flags().StringVar(&restoreFrom, "from", "", "backup file to restore (VACUUM INTO snapshot from backups/)")
+	w.AddCommand(restore)
 	return w
 }
 

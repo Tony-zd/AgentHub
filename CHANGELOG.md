@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-dev (2027-01-01)
+## 0.1.0 (2027-01-01)
 
 ### Added
 - CLI 骨架：init / version / workspace / doctor / project / asset / installation / env / governance
@@ -28,4 +28,9 @@
 - DSH（DeepSeek Harness）以 probe-only 接入：本机 `~/.dsh` 只发现 cordis 插件层、模型配置与 `community_market`，未发现文件式 skill/MCP 约定；`env list` 标记 `probe_only=true`，安装/配置写入返回 `ENV_UNAVAILABLE`
 - `config_merge` 泛化：按 Adapter 声明的 `format(toml|json)` + `section(mcp_servers|mcpServers)` 读写；JSON 解析用 `UseNumber` 保留数字与其它字段，保留其它 Server 与 `fromGalleryId` 等自定义字段；备份扩展名随格式（`.agenthub-backups/<opID>.toml|.json`）；卸载/更新按安装记录 `target_agent` 还原形态（兼容历史 Codex 记录）；`asset install --target` 默认值由 `codex` 改为空（自动探测），`defaults.agent` 默认空
 - 修复：测试助手 `runCLI` 在 Windows 匿名管道约 4KB 缓冲下，命令输出较大 JSON（如新增 capabilities 后的 `env list`）会写端阻塞死锁；改为执行期间并发读管道
+- `workspace restore --from <backup>`（09 §6/§7 恢复入口）：只读校验备份（SQLite + schema_migrations 且版本不超前）→ 当前库另存 `<db>.pre-restore-<ts>` → 清 WAL/SHM → 同卷原子替换 → 打开并迁移验证；非法备份拒绝且不改动现有数据（退出码 3）
+- Governance 补齐 10 §7：`config_schema` 真校验（`Config.Validate()`）、`source_path_*`（已同步来源本地目录存在）、`identity_conflict`（跨源同 ID）、`project_declaration_*`（项目声明资产未安装）、`backup_size`（对比 `backup_max_bytes`）
+- 备份保留策略落地（ODR-007）：`PruneBackups` 在 install/update 提交后按 `backup_max_count`（默认 10）与 `backup_max_bytes`（默认 2GiB）清理 `backups/<opID>/`，跳过被 `installation_files.backup_ref` 引用或对应 operation 未结束的备份，至少保留最新 1 个
+- `internal/application/install` 包单测（此前 0 个）：BuildInstallPlan 的 PATH_CASEFOLD_COLLISION、PATH_ESCAPE_DETECTED、dry-run 零副作用；移除 `fault_test.go` 中声称"已由 install 单测覆盖"却不存在的虚假 skip
+- LICENSE（MIT）与版本号 `0.1.0`
 - 测试：`internal/adapters/agent` 单测（注册表顺序、能力声明、HOME 布局探测、`%APPDATA%` 候选解析、probe-only 拒绝、Codex override 兼容）；`internal/cli/agents_test.go`（env list/inspect、未知平台、WorkBuddy/Trae/CodeBuddy 安装卸载、JSON `mcpServers` 合并与漂移保护、DSH 拒绝安装、自动探测 target）

@@ -101,14 +101,8 @@ func TestFaultInjectionDuplicateVersionDifferentRevision(t *testing.T) {
 	}
 }
 
-func TestFaultInjectionCasefoldCollision(t *testing.T) {
-	// BuildInstallPlan 层路径大小写折叠冲突（06 §9）
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-	// 通过 API 级测试覆盖：在 install 包已由单元测试覆盖；此处验证 CLI 层不接受同名不同大小写
-	t.Skip("covered in internal/application/install unit tests")
-}
+// 大小写折叠冲突（06 §9）由 internal/application/install 的 BuildInstallPlan 单测覆盖：
+// Windows 文件系统不允许仓库内存在同名不同大小写文件，CLI 层无法构造该夹具。
 
 func TestFaultInjectionDatabaseRebuild(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

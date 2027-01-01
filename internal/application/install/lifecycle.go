@@ -331,6 +331,7 @@ func (s *Service) Execute(plan *Plan, opt Options) (*PlanResult, error) {
 	res.InstallationID = instID
 	res.State = string(domain.OpCommitted)
 	res.Files = plan.Files
+	s.PruneBackups()
 	return res, nil
 }
 

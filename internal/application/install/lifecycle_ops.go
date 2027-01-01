@@ -57,7 +57,7 @@ func (s *Service) ListInstallations() ([]*InstallationView, error) {
 func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 	// 找该资产的 installed 安装
 	var instID, targetPath string
-	err := s.DB.QueryRow(`SELECT id, target_path FROM installations WHERE asset_id=? AND workspace_id=? AND status='installed' ORDER BY installed_at DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID).Scan(&instID, &targetPath)
+	err := s.DB.QueryRow(`SELECT id, target_path FROM installations WHERE asset_id=? AND workspace_id=? AND status='installed' ORDER BY installed_at DESC, rowid DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID).Scan(&instID, &targetPath)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "no installed installation for asset %q", assetID)
 	}
@@ -195,7 +195,7 @@ func (s *Service) restoreBackup(backupRef, target string) error {
 func (s *Service) Rollback(assetID, toOperation, toVersion string) (*PlanResult, error) {
 	// 找当前 active 安装
 	var curInstID, curVersion string
-	err := s.DB.QueryRow(`SELECT id, version FROM installations WHERE asset_id=? AND workspace_id=? AND status='installed' ORDER BY installed_at DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID).Scan(&curInstID, &curVersion)
+	err := s.DB.QueryRow(`SELECT id, version FROM installations WHERE asset_id=? AND workspace_id=? AND status='installed' ORDER BY installed_at DESC, rowid DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID).Scan(&curInstID, &curVersion)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "no installed installation for asset %q", assetID)
 	}

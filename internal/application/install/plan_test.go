@@ -114,3 +114,31 @@ func TestBuildInstallPlanDryRunNoWrites(t *testing.T) {
 		t.Errorf("dry-run created %d operations", n)
 	}
 }
+
+// TestResolveLatestVersionTieBreak 回归：同秒写入的多个版本 created_at 相同，
+// 默认（不指定 --version）必须取最后插入（rowid 最大）的版本，而不是任选一行。
+func TestResolveLatestVersionTieBreak(t *testing.T) {
+	svc, db, home := setupPlanService(t)
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO asset_versions (id, workspace_id, source_id, asset_id, version, revision, revision_kind, content_hash, created_at) VALUES ('v2', ?, 's1', 'demo', '1.1.0', 'def', 'git_commit', 'hash2', 'now')`, svc.Cfg.Workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	// 强制两行 created_at 完全相同，复现同秒竞态
+	if _, err := db.Exec(`UPDATE asset_versions SET created_at='same'`); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(home, "skills")
+	os.MkdirAll(target, 0o755)
+	src := filepath.Join(home, "src.txt")
+	os.WriteFile(src, []byte("x"), 0o644)
+	plan, err := svc.BuildInstallPlan(Options{
+		SourceID: "s1", AssetID: "demo", TargetAgent: "workbuddy", Scope: "global", TargetPath: target,
+		Files: []FileSpec{{RelPath: "demo/SKILL.md", SourcePath: src}},
+	})
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if plan.Version != "1.1.0" {
+		t.Errorf("latest version = %q, want 1.1.0 (rowid tie-break)", plan.Version)
+	}
+}

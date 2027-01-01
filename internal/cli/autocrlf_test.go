@@ -47,7 +47,8 @@ func addSourceWithAutocrlf(t *testing.T, cfgPath, id, url, autocrlf string) (loc
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	gitRun(t, filepath.Dir(localPath), "clone", "--branch", "main", url, localPath)
+	// 预 clone 时即带 -c core.autocrlf，保证 Linux/Windows 的首次 checkout 都按该策略转换
+	gitRun(t, filepath.Dir(localPath), "-c", "core.autocrlf="+autocrlf, "clone", "--branch", "main", url, localPath)
 	gitRun(t, localPath, "config", "core.autocrlf", autocrlf)
 	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "source", "sync", id); code != 0 {
 		t.Fatalf("source sync %s: %s", id, out)

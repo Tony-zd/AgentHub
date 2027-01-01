@@ -20,7 +20,7 @@ func (s *Service) ActiveInstallation(assetID string) (*InstallationView, error) 
 	err := s.DB.QueryRow(`SELECT id, asset_id, source_id, version, revision, target_agent, scope,
 			IFNULL(project_id,''), target_path, status, installed_at
 		FROM installations WHERE asset_id=? AND workspace_id=? AND status='installed'
-		ORDER BY installed_at DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID).
+		ORDER BY installed_at DESC, rowid DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID).
 		Scan(&v.ID, &v.AssetID, &v.SourceID, &v.Version, &v.Revision, &v.TargetAgent, &v.Scope, &v.ProjectID, &v.TargetPath, &v.Status, &v.InstalledAt)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID},

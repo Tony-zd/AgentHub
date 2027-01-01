@@ -479,7 +479,7 @@ func copyDoc(doc map[string]any) map[string]any {
 func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, error) {
 	var instID, cfgPath, targetAgent string
 	err := s.DB.QueryRow(`SELECT id, target_agent, target_path FROM installations WHERE asset_id=? AND workspace_id=? AND placement=? AND status='installed'
-		ORDER BY installed_at DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID, string(domain.PlacementConfigMerge)).Scan(&instID, &targetAgent, &cfgPath)
+		ORDER BY installed_at DESC, rowid DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID, string(domain.PlacementConfigMerge)).Scan(&instID, &targetAgent, &cfgPath)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "no installed config_merge installation for asset %q", assetID)
 	}
@@ -594,7 +594,7 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 	var instID, cfgPath, fromVersion, sourceID, targetAgent string
 	err := s.DB.QueryRow(`SELECT id, source_id, version, target_agent, target_path FROM installations
 		WHERE asset_id=? AND workspace_id=? AND placement=? AND status='installed'
-		ORDER BY installed_at DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID, string(domain.PlacementConfigMerge)).Scan(&instID, &sourceID, &fromVersion, &targetAgent, &cfgPath)
+		ORDER BY installed_at DESC, rowid DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID, string(domain.PlacementConfigMerge)).Scan(&instID, &sourceID, &fromVersion, &targetAgent, &cfgPath)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "no installed config_merge installation for asset %q", assetID)
 	}

@@ -438,7 +438,7 @@ func assetTypeOf(db *sql.DB, assetID, sourceID string) (string, error) {
 // activePlacement 返回资产当前 active 安装的 placement（无安装返回空串）。
 func activePlacement(db *sql.DB, assetID string) (string, error) {
 	var p string
-	err := db.QueryRow(`SELECT placement FROM installations WHERE asset_id=? AND status='installed' ORDER BY installed_at DESC LIMIT 1`, assetID).Scan(&p)
+	err := db.QueryRow(`SELECT placement FROM installations WHERE asset_id=? AND status='installed' ORDER BY installed_at DESC, rowid DESC LIMIT 1`, assetID).Scan(&p)
 	if err != nil {
 		return "", nil
 	}

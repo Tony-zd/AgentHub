@@ -242,7 +242,7 @@ func (s *Service) ValidateAll() ([]*SyncResult, error) {
 		_ = s.DB.QueryRow(`SELECT COALESCE(last_commit,'') FROM asset_sources WHERE id=?`, x.id).Scan(&rev)
 		// 复用上次记录的 eol 策略（validate 不重新 checkout，无法重新探测）
 		var eol string
-		_ = s.DB.QueryRow(`SELECT COALESCE(eol_policy,'') FROM asset_versions WHERE source_id=? ORDER BY created_at DESC LIMIT 1`, x.id).Scan(&eol)
+		_ = s.DB.QueryRow(`SELECT COALESCE(eol_policy,'') FROM asset_versions WHERE source_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, x.id).Scan(&eol)
 		res, err := s.IndexSource(x.id, x.path, rev, eol)
 		if err != nil {
 			return out, err

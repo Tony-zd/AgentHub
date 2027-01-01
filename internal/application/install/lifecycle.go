@@ -201,7 +201,7 @@ func (s *Service) resolveVersion(opt Options) (vid, version, revision, kind, cha
 		q += ` AND version=?`
 		args = append(args, opt.Version)
 	}
-	q += ` ORDER BY created_at DESC LIMIT 1`
+	q += ` ORDER BY created_at DESC, rowid DESC LIMIT 1`
 	err = s.DB.QueryRow(q, args...).Scan(&vid, &version, &revision, &kind, &chash)
 	if err != nil {
 		return "", "", "", "", "", errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": opt.AssetID}, "asset %q version not found in source %s", opt.AssetID, opt.SourceID)

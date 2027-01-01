@@ -232,6 +232,16 @@ func (s *Service) Check() (*Report, error) {
 	} else {
 		add("backup_dir", false, bakDir+" missing")
 	}
+	// 跨进程写锁占用（06 §10）：只读报告当前持锁者，不抢占；无锁时为 ok
+	if active := instSvc.ActiveLocks(); len(active) == 0 {
+		add("write_locks", true, "no active write locks")
+	} else {
+		parts := make([]string, 0, len(active))
+		for _, l := range active {
+			parts = append(parts, "pid="+itoa(l.PID)+" op="+l.OpID+" target="+l.Target+" since="+l.Since)
+		}
+		add("write_locks", false, "write operation(s) in progress: "+strings.Join(parts, "; "))
+	}
 	// 资产索引存在
 	asvc := asset.New(s.DB, s.Cfg)
 	recs, err := asvc.List("")

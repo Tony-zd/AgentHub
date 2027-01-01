@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -77,6 +79,14 @@ type SecurityConfig struct {
 	ProtectModifiedFiles  bool   `yaml:"protect_modified_files"`
 	BackupMaxCount        *int   `yaml:"backup_max_count,omitempty"`
 	BackupMaxBytes        *int64 `yaml:"backup_max_bytes,omitempty"`
+	// BackupProtectGlobs 是相对 <backups> 的 slash 路径通配（path.Match 语义），命中即不参与轮转清理（ODR-007）。
+	BackupProtectGlobs []string `yaml:"backup_protect_globs,omitempty"`
+	// BackupDBKeep 是数据库迁移备份（agenthub-backup-*.db）保留份数，默认 5。
+	BackupDBKeep *int `yaml:"backup_db_keep,omitempty"`
+	// BackupPreRestoreKeep 是 workspace restore 前安全副本（pre-restore-*.db）保留份数，默认 3。
+	BackupPreRestoreKeep *int `yaml:"backup_pre_restore_keep,omitempty"`
+	// LockTimeoutMs 是跨进程写锁等待超时（毫秒），默认 5000（06 §10）。
+	LockTimeoutMs *int `yaml:"lock_timeout_ms,omitempty"`
 }
 
 // DefaultConfig 返回 init 时写入的默认配置（04 §2 示例 + 06 §11 备份默认值）。
@@ -294,4 +304,33 @@ func (c *Config) BackupMaxBytes() int64 {
 		return *c.Security.BackupMaxBytes
 	}
 	return 2 * 1024 * 1024 * 1024
+}
+
+// BackupDBKeep 返回数据库迁移备份保留份数（默认 5）。
+func (c *Config) BackupDBKeep() int {
+	if c.Security.BackupDBKeep != nil && *c.Security.BackupDBKeep > 0 {
+		return *c.Security.BackupDBKeep
+	}
+	return 5
+}
+
+// BackupPreRestoreKeep 返回 restore 前安全副本保留份数（默认 3）。
+func (c *Config) BackupPreRestoreKeep() int {
+	if c.Security.BackupPreRestoreKeep != nil && *c.Security.BackupPreRestoreKeep > 0 {
+		return *c.Security.BackupPreRestoreKeep
+	}
+	return 3
+}
+
+// LockTimeout 返回跨进程写锁等待超时：配置 lock_timeout_ms 优先，环境变量 AGENTHUB_LOCK_TIMEOUT_MS 可覆盖（便于测试），默认 5s。
+func (c *Config) LockTimeout() time.Duration {
+	if v := strings.TrimSpace(os.Getenv("AGENTHUB_LOCK_TIMEOUT_MS")); v != "" {
+		if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
+			return time.Duration(ms) * time.Millisecond
+		}
+	}
+	if c != nil && c.Security.LockTimeoutMs != nil && *c.Security.LockTimeoutMs > 0 {
+		return time.Duration(*c.Security.LockTimeoutMs) * time.Millisecond
+	}
+	return 5 * time.Second
 }

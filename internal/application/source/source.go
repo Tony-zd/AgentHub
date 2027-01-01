@@ -5,6 +5,7 @@ package source
 
 import (
 	"database/sql"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"agenthub.dev/agenthub/internal/errors"
 	apierrors "agenthub.dev/agenthub/internal/errors"
 	"agenthub.dev/agenthub/internal/infrastructure/database"
+	"agenthub.dev/agenthub/internal/infrastructure/lockfile"
 	"agenthub.dev/agenthub/internal/infrastructure/pathnorm"
 	"agenthub.dev/agenthub/internal/infrastructure/urlscrub"
 )
@@ -248,6 +250,12 @@ func (s *Service) Sync(id string) (*SyncResult, error) {
 		return nil, errors.New(errors.CodeSecurityBlocked, map[string]any{"policy": "source_disabled", "source_id": id})
 	}
 	res := &SyncResult{SourceID: id, Branch: src.Branch, Status: string(domain.SyncFailed)}
+	// 工作区级写互斥（06 §10）：与同时运行的其它 sync / recover 串行
+	lockRelease, lerr := s.acquireWorkspaceLock("source_sync:" + id)
+	if lerr != nil {
+		return nil, lerr
+	}
+	defer lockRelease()
 	// 需要原始 URL 来 clone：从 config 取（若存了脱敏值则 clone 会失败——诚实降级）
 	rawURL := s.rawURLFor(id, src)
 	if rawURL == "" {
@@ -411,6 +419,23 @@ func gitOut(dir string, args ...string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// acquireWorkspaceLock 获取工作区级元数据写锁（与 install 包使用同一锁文件）。
+func (s *Service) acquireWorkspaceLock(opID string) (func(), error) {
+	p := filepath.Join(filepath.Dir(s.Cfg.ResolvedPaths().Database), "locks", "workspace-meta.lock")
+	l, err := lockfile.Acquire(p, lockfile.Info{PID: os.Getpid(), OperationID: opID, Target: "workspace-meta", AcquiredAt: time.Now().UTC().Format(time.RFC3339)}, s.Cfg.LockTimeout())
+	if err != nil {
+		if stderrors.Is(err, lockfile.ErrLocked) {
+			info := lockfile.ReadInfo(p)
+			return nil, errors.Wrap(errors.CodeTargetFileLocked, map[string]any{
+				"lock_path": p, "target_path": "workspace-meta", "lock_kind": "agenthub_operation",
+				"holder_pid": info.PID, "holder_operation_id": info.OperationID, "holder_detail": lockfile.Describe(info),
+			}, err)
+		}
+		return nil, err
+	}
+	return func() { _ = l.Release() }, nil
 }
 
 func (s *Service) audit(eventType string, payload map[string]any) {

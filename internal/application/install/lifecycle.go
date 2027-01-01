@@ -238,8 +238,13 @@ func (s *Service) Execute(plan *Plan, opt Options) (*PlanResult, error) {
 	if err := s.checkTrustForWrite(plan.SourceID); err != nil {
 		return nil, err
 	}
-	// 记录 Operation（planned）
+	// 记录 Operation（planned）；先取目标路径写锁（跨进程互斥，06 §10）
 	opID := plan.OperationID
+	lockRelease, lerr := s.acquireLocks([]string{plan.TargetPath}, opID)
+	if lerr != nil {
+		return nil, lerr
+	}
+	defer lockRelease()
 	j, err := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
 	if err != nil {
 		return nil, err

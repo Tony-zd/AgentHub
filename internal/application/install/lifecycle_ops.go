@@ -63,14 +63,20 @@ func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "no installed installation for asset %q", assetID)
 	}
 	opID := newOperationID(string(domain.OpTypeUninstall))
+	lockRelease, lerr := s.acquireLocks([]string{targetPath}, opID)
+	if lerr != nil {
+		return nil, lerr
+	}
+	defer lockRelease()
 	j, err := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
 	if err != nil {
 		return nil, err
 	}
 	defer j.Close()
 	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := s.DB.Exec(`INSERT INTO operations (id, workspace_id, operation_type, status, started_at, journal_path) VALUES (?,?,?,?,?,?)`,
-		opID, s.Cfg.Workspace.ID, string(domain.OpTypeUninstall), string(domain.OpPlanned), now, j.Path()); err != nil {
+	if _, err := s.DB.Exec(`INSERT INTO operations (id, workspace_id, operation_type, status, started_at, input_snapshot, journal_path) VALUES (?,?,?,?,?,?,?)`,
+		opID, s.Cfg.Workspace.ID, string(domain.OpTypeUninstall), string(domain.OpPlanned), now,
+		mustJSON(map[string]any{"asset_id": assetID, "target_path": targetPath}), j.Path()); err != nil {
 		return nil, err
 	}
 	res := &PlanResult{OperationID: opID, State: string(domain.OpPlanned)}

@@ -12,6 +12,7 @@ import (
 	"agenthub.dev/agenthub/internal/domain"
 	"agenthub.dev/agenthub/internal/errors"
 	"agenthub.dev/agenthub/internal/infrastructure/journal"
+	"agenthub.dev/agenthub/internal/infrastructure/lockfile"
 	"agenthub.dev/agenthub/internal/infrastructure/pathnorm"
 )
 
@@ -216,6 +217,12 @@ func (s *Service) executeUpdate(res *UpdateResult, cur *InstallationView, files 
 
 	opID := newOperationID(opType)
 	res.OperationID = opID
+	// 跨进程写互斥（06 §10）：按目标根加 OS 句柄锁，进程退出由内核释放
+	lockRelease, lerr := s.acquireLocks([]string{targetRoot}, opID)
+	if lerr != nil {
+		return res, lerr
+	}
+	defer lockRelease()
 	j, err := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
 	if err != nil {
 		return res, err
@@ -571,6 +578,12 @@ type RecoverItem struct {
 // Recover 按 08 §3.1 判定表扫描未完成 Operation 并执行安全恢复。
 // dryRun=true 只报告动作，不改状态、不动文件。
 func (s *Service) Recover(dryRun bool) ([]*RecoverItem, error) {
+	// recover 与 source sync 等工作区级写操作互斥；进程退出由内核释放，无陈旧锁
+	if rel, lerr := s.acquireWorkspaceLock("recover"); lerr != nil {
+		return nil, lerr
+	} else {
+		defer rel()
+	}
 	opDir := s.Cfg.ResolvedPaths().Operations
 	names, err := journal.List(opDir)
 	if err != nil {
@@ -587,6 +600,21 @@ func (s *Service) Recover(dryRun bool) ([]*RecoverItem, error) {
 		st := domain.OperationStatus(status)
 		if st.IsTerminal() {
 			continue
+		}
+		// 目标锁保护：若仍有活跃进程持有该目标的写锁，说明该 Operation 正在别处执行，绝不能误补偿
+		if targets := snapshotLockTargets(snapshot); len(targets) > 0 {
+			rel, busy, holder, lerr := s.tryAcquireLocks(targets, "recover:"+opID)
+			if lerr != nil {
+				return nil, lerr
+			}
+			if busy {
+				out = append(out, &RecoverItem{
+					OperationID: opID, LastState: string(st), Action: "active_operation_running",
+					Detail: "another process is writing this target: " + lockfile.Describe(holder),
+				})
+				continue
+			}
+			rel()
 		}
 		entries, _ := journal.Read(filepath.Dir(journalPath), opID)
 		last := domain.OperationStatus(journal.LastState(entries))
@@ -683,6 +711,21 @@ func (s *Service) Recover(dryRun bool) ([]*RecoverItem, error) {
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+// snapshotLockTargets 从 operation 的 input_snapshot 提取写锁目标（Plan 的 target_path / 配置的 config_path）。
+func snapshotLockTargets(snapshot string) []string {
+	var m map[string]any
+	if json.Unmarshal([]byte(snapshot), &m) != nil {
+		return nil
+	}
+	var out []string
+	for _, k := range []string{"target_path", "config_path"} {
+		if v, _ := m[k].(string); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // hasInstallationForOp 判断该 operation 是否已留下 installation 记录（install: inst-<opID>）。

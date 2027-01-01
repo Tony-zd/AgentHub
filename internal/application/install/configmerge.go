@@ -122,6 +122,16 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 	if err != nil {
 		return nil, errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "config-path", "value": opt.ConfigPath})
 	}
+	// 跨进程写互斥（06 §10）：读改写全程持有配置文件目标锁；dry-run 不写不占锁
+	opID := ""
+	if !opt.DryRun {
+		opID = newOperationID(string(domain.OpTypeConfigWrite))
+		lockRelease, lerr := s.acquireLocks([]string{cfgPath}, opID)
+		if lerr != nil {
+			return nil, lerr
+		}
+		defer lockRelease()
+	}
 	// 4) 读现有配置（不存在视为空文档；格式由 Adapter 声明）
 	doc, existedFile, err := readConfigDoc(cfgPath, mcpSpec.Format)
 	if err != nil {
@@ -166,7 +176,9 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 	}
 
 	// 7) 事务执行（config_write）
-	opID := newOperationID(string(domain.OpTypeConfigWrite))
+	if opID == "" {
+		opID = newOperationID(string(domain.OpTypeConfigWrite))
+	}
 	res.OperationID = opID
 	j, err := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
 	if err != nil {
@@ -516,6 +528,13 @@ func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, 
 		Placement: string(domain.PlacementConfigMerge), InstallationID: instID,
 		Format: mcpSpec.Format, Section: mcpSpec.Section}
 
+	// 跨进程写互斥：读改写全程持有配置文件目标锁
+	opID := newOperationID(string(domain.OpTypeConfigWrite))
+	if lockRelease, lerr := s.acquireLocks([]string{cfgPath}, opID); lerr != nil {
+		return nil, lerr
+	} else {
+		defer lockRelease()
+	}
 	doc, _, err := readConfigDoc(cfgPath, mcpSpec.Format)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeConfigInvalid, map[string]any{"path": cfgPath, "reason": err.Error()}, "parse agent config: %v", err)
@@ -576,8 +595,7 @@ func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, 
 			delete(doc, mcpSpec.Section)
 		}
 	}
-	// 操作记录（config_write + uninstall 语义）
-	opID := newOperationID(string(domain.OpTypeConfigWrite))
+	// 操作记录（config_write + uninstall 语义；opID 已在加锁时分配）
 	res.OperationID = opID
 	j, jerr := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
 	if jerr == nil {
@@ -627,6 +645,16 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 	}
 	mcpSpec := specForAgent(targetAgent)
 	server := strings.TrimPrefix(relPath, mcpSpec.Section+".")
+	// 跨进程写互斥：读改写全程持有配置文件目标锁（dry-run 不占锁）
+	opID := ""
+	if !dryRun {
+		opID = newOperationID(string(domain.OpTypeConfigWrite))
+		lockRelease, lerr := s.acquireLocks([]string{cfgPath}, opID)
+		if lerr != nil {
+			return nil, lerr
+		}
+		defer lockRelease()
+	}
 	// 读当前条目并做漂移检查
 	doc, _, err := readConfigDoc(cfgPath, mcpSpec.Format)
 	if err != nil {
@@ -666,7 +694,9 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 	}
 	// 合并并原子写
 	newDoc := mergeMCPServer(copyDoc(doc), mcpSpec.Section, spec)
-	opID := newOperationID(string(domain.OpTypeConfigWrite))
+	if opID == "" {
+		opID = newOperationID(string(domain.OpTypeConfigWrite))
+	}
 	res.OperationID = opID
 	// 更新前备份当前配置（供 rollback 使用；同卷配置目录下的 .agenthub-backups/<opID>.<ext>）
 	bakPath := filepath.Join(filepath.Dir(cfgPath), ".agenthub-backups", opID+mcpSpec.ext())
@@ -790,6 +820,14 @@ func (s *Service) RollbackConfig(assetID, toOperation, toVersion string) (*Confi
 		}
 	}
 
+	// 跨进程写互斥：读备份/读当前配置/改写全程持有配置文件目标锁
+	opID := newOperationID(string(domain.OpTypeRollback))
+	if lockRelease, lerr := s.acquireLocks([]string{cfgPath}, opID); lerr != nil {
+		return nil, lerr
+	} else {
+		defer lockRelease()
+	}
+
 	// 读取当前配置
 	doc, _, err := readConfigDoc(cfgPath, mcpSpec.Format)
 	if err != nil {
@@ -866,8 +904,7 @@ func (s *Service) RollbackConfig(assetID, toOperation, toVersion string) (*Confi
 		}
 	}
 
-	// 操作记录 + journal（与 file_tree 回滚一致：记 rollback Operation）
-	opID := newOperationID(string(domain.OpTypeRollback))
+	// 操作记录 + journal（与 file_tree 回滚一致：记 rollback Operation；opID 已在加锁时分配）
 	j, jerr := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
 	if jerr != nil {
 		return nil, jerr

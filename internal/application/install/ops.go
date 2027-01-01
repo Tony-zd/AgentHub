@@ -271,8 +271,8 @@ func (s *Service) executeUpdate(res *UpdateResult, cur *InstallationView, files 
 
 	// 5-6) Stage + Verify（同卷临时文件）
 	staged := map[string]string{}
-	for _, f := range files {
-		if err := s.stageSameVolume(f, staged, opID); err != nil {
+	for i, f := range files {
+		if err := s.stageSameVolume(f, staged, opID, i); err != nil {
 			s.rollbackUpdate(cur.ID, opID, j, res, bakDir, backedUp, files, removed, err)
 			return res, err
 		}

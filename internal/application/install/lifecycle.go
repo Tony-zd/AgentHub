@@ -271,8 +271,8 @@ func (s *Service) Execute(plan *Plan, opt Options) (*PlanResult, error) {
 
 	// 5-6. Stage + Verify（同卷：目标父目录内临时文件）
 	staged := map[string]string{} // targetPath -> tmpPath
-	for _, f := range plan.Files {
-		if err := s.stageSameVolume(f, staged, opID); err != nil {
+	for i, f := range plan.Files {
+		if err := s.stageSameVolume(f, staged, opID, i); err != nil {
 			s.rollback(opID, j, plan, bakDir, res, err)
 			return res, err
 		}
@@ -383,7 +383,9 @@ func (s *Service) backup(plan *Plan, bakDir string) error {
 }
 
 // stageSameVolume 在目标父目录内创建临时文件（同卷 staging，06 §5.2）。
-func (s *Service) stageSameVolume(f FileSpec, staged map[string]string, opID string) error {
+// 临时文件名按 opID + 文件序号唯一：Windows 上 time.Now().UnixNano() 粒度较粗，
+// 同一次 operation 连续 stage 多个文件时仅用时间戳会撞名。
+func (s *Service) stageSameVolume(f FileSpec, staged map[string]string, opID string, idx int) error {
 	src, err := os.ReadFile(f.SourcePath)
 	if err != nil {
 		return err
@@ -392,7 +394,7 @@ func (s *Service) stageSameVolume(f FileSpec, staged map[string]string, opID str
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(parent, fmt.Sprintf(".agenthub.tmp.%s.%d", opID, time.Now().UnixNano()))
+	tmp := filepath.Join(parent, fmt.Sprintf(".agenthub.tmp.%s.%d", opID, idx))
 	if err := os.WriteFile(tmp, src, 0o644); err != nil {
 		return err
 	}

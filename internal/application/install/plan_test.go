@@ -142,3 +142,33 @@ func TestResolveLatestVersionTieBreak(t *testing.T) {
 		t.Errorf("latest version = %q, want 1.1.0 (rowid tie-break)", plan.Version)
 	}
 }
+
+// TestStageSameVolumeUniqueTempPerFile 回归：同一 operation 连续 stage 多个文件
+// 不得因时间戳粒度产生同名临时文件（Windows CI 曾因此 rename 找不到文件）。
+func TestStageSameVolumeUniqueTempPerFile(t *testing.T) {
+	svc, db, home := setupPlanService(t)
+	defer db.Close()
+	target := filepath.Join(home, "target", "demo")
+	os.MkdirAll(target, 0o755)
+	src1 := filepath.Join(home, "a.yaml")
+	src2 := filepath.Join(home, "b.md")
+	os.WriteFile(src1, []byte("a"), 0o644)
+	os.WriteFile(src2, []byte("b"), 0o644)
+	f1 := FileSpec{RelPath: "demo/agenthub.yaml", SourcePath: src1, TargetPath: filepath.Join(target, "agenthub.yaml")}
+	f2 := FileSpec{RelPath: "demo/SKILL.md", SourcePath: src2, TargetPath: filepath.Join(target, "SKILL.md")}
+	staged := map[string]string{}
+	if err := svc.stageSameVolume(f1, staged, "op-x", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.stageSameVolume(f2, staged, "op-x", 1); err != nil {
+		t.Fatal(err)
+	}
+	if staged[f1.TargetPath] == staged[f2.TargetPath] {
+		t.Errorf("staged temp paths collide: %s", staged[f1.TargetPath])
+	}
+	for _, p := range []string{staged[f1.TargetPath], staged[f2.TargetPath]} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("staged temp missing: %s (%v)", p, err)
+		}
+	}
+}

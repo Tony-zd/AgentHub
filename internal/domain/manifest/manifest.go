@@ -47,6 +47,8 @@ type Manifest struct {
 	// Executor / Requirements 仅 workflow 类型资产使用（WF-001/002，07 §6）。
 	Executor     string   `yaml:"executor"`
 	Requirements []string `yaml:"requirements"`
+	// MCP 仅 type: mcp 资产使用：声明要登记到 Agent 配置中的 Server 定义（07 §5）。
+	MCP *MCPConfig `yaml:"mcp"`
 
 	// Raw 保留原始映射，供未知字段 warning 使用。
 	Raw map[string]any `yaml:"-"`
@@ -54,6 +56,15 @@ type Manifest struct {
 	Warnings []string `yaml:"-"`
 	// Legacy 表示来自 v0.1.0 无 kind 的推断。
 	Legacy bool `yaml:"-"`
+}
+
+// MCPConfig 是 type: mcp 资产的 Server 定义（写入 Agent 配置的 mcp_servers.<server>）。
+// Env 中的值保持原文（如 "${GITHUB_TOKEN}" 引用），不展开、不落日志（07 §5）。
+type MCPConfig struct {
+	Server  string            `yaml:"server"`
+	Command string            `yaml:"command"`
+	Args    []string          `yaml:"args"`
+	Env     map[string]string `yaml:"env"`
 }
 
 // Dependency 是资产依赖条目（03 §5）。
@@ -67,12 +78,13 @@ type Dependency struct {
 var (
 	idRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,63}$`)
 	semverRe  = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
+	mcpServerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	knownKeys = map[string]bool{
 		"schema_version": true, "kind": true, "id": true, "name": true, "version": true,
 		"type": true, "description": true, "tags": true, "compatibility": true,
 		"entrypoints": true, "dependencies": true, "license": true, "authors": true,
 		"homepage": true, "security": true, "install": true,
-		"executor": true, "requirements": true,
+		"executor": true, "requirements": true, "mcp": true,
 	}
 )
 
@@ -159,6 +171,15 @@ func (m *Manifest) Validate(assetDir string) (warnings []string, err error) {
 	for k := range m.Raw {
 		if !knownKeys[k] {
 			warnings = append(warnings, fmt.Sprintf("unknown manifest field %q", k))
+		}
+	}
+	// MCP 资产必须声明 mcp 段（07 §5）
+	if domain.AssetType(m.Type) == domain.TypeMCP {
+		if m.MCP == nil || strings.TrimSpace(m.MCP.Server) == "" || strings.TrimSpace(m.MCP.Command) == "" {
+			return warnings, fmt.Errorf("manifest: type mcp requires an mcp section with server and command")
+		}
+		if !mcpServerRe.MatchString(m.MCP.Server) {
+			return warnings, fmt.Errorf("manifest: invalid mcp server name %q", m.MCP.Server)
 		}
 	}
 	// 依赖引用

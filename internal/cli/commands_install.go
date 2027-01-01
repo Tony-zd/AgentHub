@@ -45,6 +45,39 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 			// 目标路径由 Codex Adapter 决定（不硬编码）
 			adapter := codexAdapter()
 			projectPath := instProject
+
+			// MCP 资产：placement=config_merge（07 §5），合并写入 Agent 配置文件
+			typ, terr := assetTypeOf(db.DB, assetID, instSource)
+			if terr != nil {
+				return terr
+			}
+			if typ == "mcp" {
+				cfgPath, cerr := adapter.ConfigTarget(instScope, projectPath)
+				if cerr != nil {
+					return cerr
+				}
+				if p, _ := cmd.Flags().GetString("config-path"); p != "" {
+					cfgPath = p
+				}
+				res, ierr := svc.InstallConfig(install.ConfigInstallOptions{
+					SourceID: instSource, AssetID: assetID, Version: instVersion,
+					TargetAgent: instTarget, Scope: instScope, ProjectID: instProject,
+					ConfigPath: cfgPath, DryRun: instDryRun,
+				})
+				if ierr != nil {
+					return ierr
+				}
+				if app.Printer.JSON {
+					return app.Printer.PrintJSON(NewEnvelope("asset.install", res))
+				}
+				if instDryRun {
+					app.Printer.Text("DRY RUN: merge mcp_servers.%s -> %s (write_mode=%s, changed=%v)", res.Server, res.ConfigPath, res.WriteMode, res.Changed)
+					return nil
+				}
+				app.Printer.Text("installed %s (merge mcp_servers.%s -> %s, op %s, state %s)", assetID, res.Server, res.ConfigPath, res.OperationID, res.State)
+				return nil
+			}
+
 			targetRoot, _, err := adapter.PlanInstall(assetID, instScope, projectPath)
 			if err != nil {
 				return err
@@ -101,6 +134,7 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 	installCmd.Flags().BoolVar(&instYes, "yes", false, "skip interactive confirmation")
 	installCmd.Flags().BoolVar(&instForce, "force-take-ownership", false, "take over target path owned by another installation")
 	installCmd.Flags().String("target-path", "", "override target root (tests / explicit user choice)")
+	installCmd.Flags().String("config-path", "", "override agent config file for config_merge placement (tests / explicit user choice)")
 
 	uninstallCmd := &cobra.Command{
 		Use:   "uninstall <asset-id>",
@@ -118,6 +152,18 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 			defer db.Close()
 			svc := install.New(db, cfg)
 			confirm, _ := cmd.Flags().GetBool("confirm")
+			placement, _ := activePlacement(db.DB, args[0])
+			if placement == "config_merge" {
+				cres, cerr := svc.UninstallConfig(args[0], confirm)
+				if cerr != nil {
+					return cerr
+				}
+				if app.Printer.JSON {
+					return app.Printer.PrintJSON(NewEnvelope("asset.uninstall", cres))
+				}
+				app.Printer.Text("uninstalled %s (removed mcp_servers.%s from %s, state %s)", args[0], cres.Server, cres.ConfigPath, cres.State)
+				return nil
+			}
 			res, err := svc.Uninstall(args[0], confirm)
 			if err != nil {
 				return err
@@ -190,6 +236,18 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 			}
 			if err := checkTrust(app, cfg, db, srcID, assetID); err != nil {
 				return err
+			}
+			// config_merge 安装走配置合并更新分支
+			if placement, _ := activePlacement(db.DB, assetID); placement == "config_merge" {
+				cres, cerr := svc.UpdateConfig(assetID, updVersion, updConfirm, updDryRun)
+				if cerr != nil {
+					return cerr
+				}
+				if app.Printer.JSON {
+					return app.Printer.PrintJSON(NewEnvelope("asset.update", cres))
+				}
+				app.Printer.Text("updated %s %s -> %s (merge mcp_servers.%s, state %s)", assetID, cres.FromVersion, cres.ToVersion, cres.Server, cres.State)
+				return nil
 			}
 			// 目标根沿用现安装的 target_path
 			files, err := collectAssetFiles(db.DB, assetID, srcID, cur.TargetPath)
@@ -334,3 +392,23 @@ func errToString(err error) string {
 }
 
 var _ = json.Marshal
+
+// assetTypeOf 查询资产类型（用于决定 placement）。
+func assetTypeOf(db *sql.DB, assetID, sourceID string) (string, error) {
+	var typ string
+	err := db.QueryRow(`SELECT type FROM assets WHERE id=? AND (?='' OR source_id=?) LIMIT 1`, assetID, sourceID, sourceID).Scan(&typ)
+	if err != nil {
+		return "", errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "asset %q not indexed (run 'asset source sync' first)", assetID)
+	}
+	return typ, nil
+}
+
+// activePlacement 返回资产当前 active 安装的 placement（无安装返回空串）。
+func activePlacement(db *sql.DB, assetID string) (string, error) {
+	var p string
+	err := db.QueryRow(`SELECT placement FROM installations WHERE asset_id=? AND status='installed' ORDER BY installed_at DESC LIMIT 1`, assetID).Scan(&p)
+	if err != nil {
+		return "", nil
+	}
+	return p, nil
+}

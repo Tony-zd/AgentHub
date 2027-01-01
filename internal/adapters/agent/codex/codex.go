@@ -109,7 +109,7 @@ func (a *Adapter) TargetRoot(scope string, projectPath string) (string, error) {
 func (a *Adapter) Capabilities() []map[string]any {
 	return []map[string]any{
 		{"id": "file_tree", "versions": ">=0.1.0", "scope": []string{"global", "project"}},
-		{"id": "config_merge", "versions": ">=0.1.0", "note": "MCP config write is P1/P2 (07 §5)"},
+		{"id": "config_merge", "versions": ">=0.1.0", "scope": []string{"global", "project"}, "format": "toml", "section": "mcp_servers"},
 	}
 }
 
@@ -120,6 +120,28 @@ func (a *Adapter) PlanInstall(assetID, scope, projectPath string) (root string, 
 		return "", "", err
 	}
 	return root, string(domain.PlacementFileTree), nil
+}
+
+// ConfigTarget 返回 placement=config_merge 的目标配置文件路径（07 §5）。
+// 全局：~/.codex/config.toml；项目：<project>/.codex/config.toml。
+// 文件不存在时返回期望路径（安装时按需创建）；目录不存在不自动猜测其它位置。
+func (a *Adapter) ConfigTarget(scope string, projectPath string) (string, error) {
+	if a.Override != nil {
+		a.Paths = *a.Override
+	}
+	switch domain.Scope(scope) {
+	case domain.ScopeGlobal:
+		if a.Paths.ConfigPath == "" {
+			return "", errors.New(errors.CodeEnvUnavailable, map[string]any{"agent": "codex", "checked_paths": a.Paths.CheckedPaths})
+		}
+		return a.Paths.ConfigPath, nil
+	case domain.ScopeProject:
+		if projectPath == "" {
+			return "", errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "project", "value": ""})
+		}
+		return filepath.Join(projectPath, ".codex", "config.toml"), nil
+	}
+	return "", errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "scope", "value": scope}, "invalid scope %q", scope)
 }
 
 // ValidateInstall 检查安装结果是否仍可被 Codex 发现（简化：目标根存在）。

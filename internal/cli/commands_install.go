@@ -199,6 +199,18 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 			}
 			defer db.Close()
 			svc := install.New(db, cfg)
+			// config_merge 安装走配置回滚分支（恢复托管键，其它 server 与自定义字段不动）
+			if placement, _ := activePlacement(db.DB, args[0]); placement == "config_merge" {
+				cres, cerr := svc.RollbackConfig(args[0], rbOp, rbVer)
+				if cerr != nil {
+					return cerr
+				}
+				if app.Printer.JSON {
+					return app.Printer.PrintJSON(NewEnvelope("asset.rollback", cres))
+				}
+				app.Printer.Text("rolled back %s (merge %s.%s, op %s, state %s)", args[0], cres.Section, cres.Server, cres.OperationID, cres.State)
+				return nil
+			}
 			res, err := svc.Rollback(args[0], rbOp, rbVer)
 			if err != nil {
 				return err

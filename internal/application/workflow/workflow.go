@@ -308,6 +308,13 @@ func (s *Service) Run(opt RunOptions) (*RunResult, error) {
 			"operation_id": opID, "command_digest": digest,
 		}, "authorized digest does not match the command to execute")
 	}
+	// 执行前检查 executor 是否可用：缺失返回 ENV_UNAVAILABLE（退出码 7），
+	// 不创建 operation、不执行副作用（07 §6 探测契约）。
+	if _, lerr := exec.LookPath(cmdArgs[0]); lerr != nil {
+		return res, errors.Newf(errors.CodeEnvUnavailable, map[string]any{
+			"agent": w.Executor, "executor": cmdArgs[0], "workflow_id": w.ID,
+		}, "workflow executor %q not found in PATH", cmdArgs[0])
+	}
 	// 记录 operation（journal 先行）
 	opDir := s.Cfg.ResolvedPaths().Operations
 	j, jerr := journal.Open(opDir, opID)

@@ -107,3 +107,24 @@ func TestAssetIndexAndConflict(t *testing.T) {
 		t.Errorf("both sources should be listed: %s", out)
 	}
 }
+
+// TestAssetSyncCommandAlias：`asset sync`（无 --all 包装）等价于同步全部已启用来源。
+func TestAssetSyncCommandAlias(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	runCLI(t, cfgPath, "init")
+	url := makeAssetRepo(t, dir, "repo-sync-alias", "skill-sync-alias")
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "source", "add", "src-sync-alias", "--url", url, "--branch", "main"); code != 0 {
+		t.Fatalf("source add: %s", out)
+	}
+	out, code := runCLI(t, cfgPath, "--output", "json", "asset", "sync")
+	if code != 0 {
+		t.Fatalf("asset sync exit=%d out=%s", code, out)
+	}
+	if !contains(out, `"source_id": "src-sync-alias"`) || !contains(out, `"manifest_count": 1`) {
+		t.Errorf("asset sync should sync all sources and report manifest_count: %s", out)
+	}
+}

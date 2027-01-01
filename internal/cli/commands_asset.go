@@ -9,8 +9,13 @@ import (
 // registerAssetSubcommands 注册 asset 命令树（08 §3）。
 func registerAssetSubcommands(c *cobra.Command, app *App) {
 	c.AddCommand(newAssetSourceCmd(app))
-	c.AddCommand(newAssetSimpleCmd(app, "sync", "Sync all enabled asset sources", func(a *App, db any, cfg any) error { return nil }))
-	// 以下命令在 Task 5/6/7 实现；先注册占位以保持命令树完整
+	c.AddCommand(&cobra.Command{
+		Use:   "sync",
+		Short: "Sync all enabled asset sources",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runSourceSync(app, "", true)
+		},
+	})
 	c.AddCommand(&cobra.Command{
 		Use:   "list",
 		Short: "List indexed assets",

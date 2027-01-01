@@ -335,3 +335,55 @@ func TestWorkflowRunPathShimExecutor(t *testing.T) {
 		t.Errorf("shim non-zero exit should record failed operation: %s", outOps)
 	}
 }
+
+// TestWorkflowRunMissingExecutor：授权执行前预检 executor，缺失返回 ENV_UNAVAILABLE（退出码 7）
+// 且不产生 workflow_run 操作记录。
+func TestWorkflowRunMissingExecutor(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	cfgPath := setupWorkflowEnv(t)
+	dir := filepath.Dir(cfgPath)
+	// 把 workflow 的 executor 改成 PATH 上不存在的命令并重新同步
+	work := filepath.Join(dir, "work-wf")
+	manifest := "schema_version: 1\nkind: asset\nid: demo-workflow\nname: Demo Workflow\nversion: 1.0.1\ntype: workflow\ndescription: demo external workflow\nexecutor: agenthub-no-such-executor-xyz\n"
+	os.WriteFile(filepath.Join(work, "workflows", "demo", "agenthub.yaml"), []byte(manifest), 0o644)
+	gitRun(t, work, "add", ".")
+	gitRun(t, work, "commit", "-m", "bogus executor")
+	gitRun(t, work, "push", "origin", "main")
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "source", "sync", "src-wf"); code != 0 {
+		t.Fatalf("sync: %s", out)
+	}
+	out, code := runCLI(t, cfgPath, "--output", "json", "workflow", "run", "demo-workflow", "--dry-run")
+	if code != 0 {
+		t.Fatalf("dry-run should still succeed: exit=%d out=%s", code, out)
+	}
+	digest := extractDigest(t, out)
+	out, code = runCLI(t, cfgPath, "--output", "json", "workflow", "run", "demo-workflow", "--authorize", "--digest", digest)
+	if code != 7 {
+		t.Fatalf("missing executor should exit 7, got %d: %s", code, out)
+	}
+	if !contains(out, "ENV_UNAVAILABLE") {
+		t.Errorf("expected ENV_UNAVAILABLE: %s", out)
+	}
+	ops, _ := runCLI(t, cfgPath, "--output", "json", "operation", "list")
+	if contains(ops, `"operation_type": "workflow_run"`) {
+		t.Errorf("missing executor must not create workflow_run operation: %s", ops)
+	}
+}
+
+func extractDigest(t *testing.T, out string) string {
+	t.Helper()
+	var env struct {
+		Data struct {
+			CommandDigest string `json:"command_digest"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("parse workflow run output: %v (%s)", err, out)
+	}
+	if env.Data.CommandDigest == "" {
+		t.Fatalf("missing command_digest: %s", out)
+	}
+	return env.Data.CommandDigest
+}

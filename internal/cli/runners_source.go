@@ -3,8 +3,6 @@ package cli
 import (
 	"fmt"
 
-	"github.com/spf13/cobra"
-
 	"agenthub.dev/agenthub/internal/application/asset"
 	"agenthub.dev/agenthub/internal/application/source"
 	"agenthub.dev/agenthub/internal/errors"
@@ -196,7 +194,7 @@ func runSourceTrust(app *App, id, trust string) error {
 	return nil
 }
 
-// runAssetList / runAssetInfo / runAssetValidate 在 Task 6 实现；当前返回占位错误。
+// runAssetList / runAssetInfo / runAssetValidate 委托给 runners_asset.go 的实现（init 注入）。
 var implAssetList func(app *App, query string) error
 var implAssetInfo func(app *App, id string) error
 var implAssetValidate func(app *App) error
@@ -218,17 +216,6 @@ func runAssetValidate(app *App) error {
 		return implAssetValidate(app)
 	}
 	return notImplemented("asset validate")
-}
-
-// newAssetSimpleCmd 创建无实际逻辑的占位命令。
-func newAssetSimpleCmd(app *App, use, short string, fn func(*App, any, any) error) *cobra.Command {
-	return &cobra.Command{
-		Use:   use,
-		Short: short,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return notImplemented("asset " + use)
-		},
-	}
 }
 
 var _ = fmt.Sprintf

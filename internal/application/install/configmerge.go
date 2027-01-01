@@ -645,14 +645,24 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 	newDoc := mergeMCPServer(copyDoc(doc), mcpSpec.Section, spec)
 	opID := newOperationID(string(domain.OpTypeConfigWrite))
 	res.OperationID = opID
+	// 更新前备份当前配置（供 rollback 使用；同卷配置目录下的 .agenthub-backups/<opID>.<ext>）
+	bakPath := filepath.Join(filepath.Dir(cfgPath), ".agenthub-backups", opID+mcpSpec.ext())
+	if b, rerr := os.ReadFile(cfgPath); rerr == nil {
+		_ = os.MkdirAll(filepath.Dir(bakPath), 0o755)
+		_ = os.WriteFile(bakPath, b, 0o644)
+	}
 	j, jerr := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
 	if jerr == nil {
 		defer j.Close()
 		now := time.Now().UTC().Format(time.RFC3339)
 		_, _ = s.DB.Exec(`INSERT INTO operations (id, workspace_id, operation_type, status, started_at, input_snapshot, journal_path)
 			VALUES (?,?,?,?,?,?,?)`, opID, s.Cfg.Workspace.ID, string(domain.OpTypeConfigWrite), string(domain.OpPlanned), now,
-			mustJSON(map[string]any{"action": "update", "asset_id": assetID, "server": server, "config_path": cfgPath}), j.Path())
+			mustJSON(map[string]any{
+				"action": "update", "asset_id": assetID, "server": server, "config_path": cfgPath,
+				"from_version": fromVersion, "to_version": newVer, "backup": bakPath,
+			}), j.Path())
 		_ = j.Append(journal.Entry{Step: "plan", StateAfter: string(domain.OpPlanned), Payload: map[string]any{"from": fromVersion, "to": newVer}})
+		_ = j.Append(journal.Entry{Step: "backup", StateAfter: string(domain.OpBackedUp), Payload: map[string]any{"backup": bakPath}})
 		_ = j.Append(journal.Entry{Step: "apply", StateAfter: string(domain.OpApplied), Payload: map[string]any{"config_path": cfgPath}})
 	}
 	if err := writeConfigAtomic(cfgPath, mcpSpec.Format, newDoc); err != nil {
@@ -669,6 +679,237 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 	s.finishOp(opID, domain.OpCommitted, "")
 	res.State = string(domain.OpCommitted)
 	return res, nil
+}
+
+// RollbackConfig 回滚 config_merge 安装到指定历史状态（06 §8 的配置合并分支）。
+//
+//	--to-operation <op>：使用该操作写入前的配置备份（.agenthub-backups/<op>.<ext>）
+//	--to-version <v>   ：查找 from_version=v 的最近一次更新，并使用其备份
+//	缺省               ：最近一次 update 操作的备份（即上一个版本）
+//
+// 回滚只替换 <section>.<server> 的托管键，其它 server 与自定义字段保持不变；
+// 备份中不存在该 server 时表示在目标操作之前它不存在，回滚会删除托管键。
+func (s *Service) RollbackConfig(assetID, toOperation, toVersion string) (*ConfigResult, error) {
+	var instID, cfgPath, curVersion, targetAgent string
+	err := s.DB.QueryRow(`SELECT id, version, target_agent, target_path FROM installations
+		WHERE asset_id=? AND workspace_id=? AND placement=? AND status='installed'
+		ORDER BY installed_at DESC, rowid DESC LIMIT 1`,
+		assetID, s.Cfg.Workspace.ID, string(domain.PlacementConfigMerge)).Scan(&instID, &curVersion, &targetAgent, &cfgPath)
+	if err != nil {
+		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID},
+			"no installed config_merge installation for asset %q", assetID)
+	}
+	mcpSpec := specForAgent(targetAgent)
+	var relPath string
+	if err := s.DB.QueryRow(`SELECT relative_path FROM installation_files WHERE installation_id=?`, instID).Scan(&relPath); err != nil {
+		return nil, err
+	}
+	server := strings.TrimPrefix(relPath, mcpSpec.Section+".")
+
+	// 解析目标 operation
+	var targetOpID string
+	var opSnapshot map[string]any
+	if strings.TrimSpace(toOperation) != "" {
+		var raw string
+		if err := s.DB.QueryRow(`SELECT COALESCE(input_snapshot,'') FROM operations WHERE id=? AND workspace_id=?`,
+			toOperation, s.Cfg.Workspace.ID).Scan(&raw); err != nil {
+			return nil, errors.New(errors.CodeRollbackUnavail, map[string]any{
+				"asset_id": assetID, "target_version": toVersion, "available": s.configSnapshots(assetID),
+			})
+		}
+		opSnapshot = parseSnapshot(raw)
+		if a, _ := opSnapshot["asset_id"].(string); a != "" && a != assetID {
+			return nil, errors.New(errors.CodeRollbackUnavail, map[string]any{
+				"asset_id": assetID, "target_version": toVersion, "available": s.configSnapshots(assetID),
+			})
+		}
+		targetOpID = toOperation
+	} else {
+		rows, qerr := s.DB.Query(`SELECT id, COALESCE(input_snapshot,'') FROM operations
+			WHERE workspace_id=? AND operation_type=? ORDER BY started_at DESC, rowid DESC`,
+			s.Cfg.Workspace.ID, string(domain.OpTypeConfigWrite))
+		if qerr != nil {
+			return nil, qerr
+		}
+		type opRow struct {
+			id   string
+			snap map[string]any
+		}
+		var ops []opRow
+		for rows.Next() {
+			var id, raw string
+			if rows.Scan(&id, &raw) == nil {
+				ops = append(ops, opRow{id, parseSnapshot(raw)})
+			}
+		}
+		rows.Close()
+		for _, op := range ops {
+			if a, _ := op.snap["asset_id"].(string); a != assetID {
+				continue
+			}
+			action, _ := op.snap["action"].(string)
+			if toVersion != "" {
+				if from, _ := op.snap["from_version"].(string); from == toVersion {
+					targetOpID, opSnapshot = op.id, op.snap
+					break
+				}
+				continue
+			}
+			if action == "update" {
+				targetOpID, opSnapshot = op.id, op.snap
+				break
+			}
+		}
+		if targetOpID == "" {
+			return nil, errors.New(errors.CodeRollbackUnavail, map[string]any{
+				"asset_id": assetID, "target_version": toVersion, "available": s.configSnapshots(assetID),
+			})
+		}
+	}
+
+	// 读取当前配置
+	doc, _, err := readConfigDoc(cfgPath, mcpSpec.Format)
+	if err != nil {
+		return nil, errors.Newf(errors.CodeConfigInvalid, map[string]any{"path": cfgPath, "reason": err.Error()}, "parse agent config: %v", err)
+	}
+	curEntry, _ := getMCPServer(doc, mcpSpec.Section, server)
+	if curEntry == nil {
+		curEntry = map[string]any{}
+	}
+
+	// 读取目标操作写入前的备份
+	bakPath := filepath.Join(filepath.Dir(cfgPath), ".agenthub-backups", targetOpID+mcpSpec.ext())
+	var prevEntry map[string]any
+	prevExists := false
+	if _, berr := os.Stat(bakPath); berr == nil {
+		prevDoc, _, perr := readConfigDoc(bakPath, mcpSpec.Format)
+		if perr != nil {
+			return nil, errors.Newf(errors.CodeConfigInvalid, map[string]any{"path": bakPath, "reason": perr.Error()}, "parse config backup: %v", perr)
+		}
+		prevEntry, prevExists = getMCPServer(prevDoc, mcpSpec.Section, server)
+	} else if !os.IsNotExist(berr) {
+		return nil, errors.Wrap(errors.CodeRollbackUnavail, map[string]any{
+			"asset_id": assetID, "target_version": toVersion, "available": s.configSnapshots(assetID),
+		}, berr)
+	} else {
+		// 无备份：只允许回滚到“当时文件尚不存在/条目为首次创建”的 install 操作
+		wm, _ := opSnapshot["write_mode"].(string)
+		if wm != string(domain.WriteCreated) {
+			return nil, errors.New(errors.CodeRollbackUnavail, map[string]any{
+				"asset_id": assetID, "target_version": toVersion, "available": s.configSnapshots(assetID),
+			})
+		}
+	}
+
+	// 计算回滚后的条目（恢复托管键；保留用户在当前条目添加的自定义字段）
+	newDoc := copyDoc(doc)
+	entryHash := ""
+	if prevExists {
+		ms, ok := newDoc[mcpSpec.Section].(map[string]any)
+		if !ok {
+			ms = map[string]any{}
+		}
+		merged := map[string]any{}
+		for k, v := range prevEntry {
+			merged[k] = v
+		}
+		for k, v := range curEntry {
+			if k == "command" || k == "args" || k == "env" {
+				continue
+			}
+			if _, exists := merged[k]; !exists {
+				merged[k] = v
+			}
+		}
+		ms[server] = merged
+		newDoc[mcpSpec.Section] = ms
+		entryHash = hashManagedValue(merged)
+	} else if ms, ok := newDoc[mcpSpec.Section].(map[string]any); ok {
+		rest := map[string]any{}
+		for k, v := range curEntry {
+			if k == "command" || k == "args" || k == "env" {
+				continue
+			}
+			rest[k] = v
+		}
+		if len(rest) == 0 {
+			delete(ms, server)
+		} else {
+			ms[server] = rest
+			entryHash = hashManagedValue(rest)
+		}
+		if len(ms) == 0 {
+			delete(newDoc, mcpSpec.Section)
+		}
+	}
+
+	// 操作记录 + journal（与 file_tree 回滚一致：记 rollback Operation）
+	opID := newOperationID(string(domain.OpTypeRollback))
+	j, jerr := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
+	if jerr != nil {
+		return nil, jerr
+	}
+	defer j.Close()
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.DB.Exec(`INSERT INTO operations (id, workspace_id, operation_type, status, started_at, input_snapshot, journal_path)
+		VALUES (?,?,?,?,?,?,?)`, opID, s.Cfg.Workspace.ID, string(domain.OpTypeRollback), string(domain.OpPlanned), now,
+		mustJSON(map[string]any{
+			"action": "rollback_config", "asset_id": assetID, "server": server, "config_path": cfgPath,
+			"to_operation": targetOpID, "from_version": curVersion, "backup": bakPath,
+		}), j.Path()); err != nil {
+		return nil, err
+	}
+	_ = j.Append(journal.Entry{Step: "rollback_plan", StateAfter: string(domain.OpStaged),
+		Payload: map[string]any{"backup": bakPath, "to_operation": targetOpID, "server": server}})
+	if err := writeConfigAtomic(cfgPath, mcpSpec.Format, newDoc); err != nil {
+		s.setOpStatus(opID, domain.OpRecoveryRequired)
+		return nil, errors.Wrap(errors.CodeRollbackFailed, map[string]any{"operation_id": opID, "backup_ref": bakPath}, err)
+	}
+	_, _ = s.DB.Exec(`UPDATE installations SET status='rolled_back' WHERE id=?`, instID)
+	_ = j.Append(journal.Entry{Step: "rollback_done", StateAfter: string(domain.OpCommitted),
+		Payload: map[string]any{"server": server, "config_path": cfgPath}})
+	s.setOpStatus(opID, domain.OpCommitted)
+	s.finishOp(opID, domain.OpCommitted, "")
+	return &ConfigResult{
+		OperationID: opID, InstallationID: instID, AssetID: assetID, Server: server,
+		ConfigPath: cfgPath, Placement: string(domain.PlacementConfigMerge),
+		Format: mcpSpec.Format, Section: mcpSpec.Section,
+		WriteMode: "rollback", EntryHash: entryHash, State: string(domain.OpCommitted),
+		FromVersion: curVersion, Changed: true,
+	}, nil
+}
+
+// parseSnapshot 解析 operations.input_snapshot JSON；空串或非法内容返回空 map。
+func parseSnapshot(raw string) map[string]any {
+	out := map[string]any{}
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	return out
+}
+
+// configSnapshots 返回该资产可用的 config_write 操作 ID（供 ROLLBACK_SNAPSHOT_UNAVAILABLE 提示）。
+func (s *Service) configSnapshots(assetID string) []string {
+	out := []string{}
+	rows, err := s.DB.Query(`SELECT id, COALESCE(input_snapshot,'') FROM operations
+		WHERE workspace_id=? AND operation_type=? ORDER BY started_at DESC, rowid DESC`,
+		s.Cfg.Workspace.ID, string(domain.OpTypeConfigWrite))
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, raw string
+		if rows.Scan(&id, &raw) != nil {
+			continue
+		}
+		snap := parseSnapshot(raw)
+		if a, _ := snap["asset_id"].(string); a == assetID {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func firstNonEmpty(vals ...string) string {

@@ -322,3 +322,146 @@ args = ["server.js"]
 		t.Errorf("other server lost: %s", restored)
 	}
 }
+
+// latestConfigWriteOp 返回最近一次已提交的 config_write 操作 ID（update 或 install）。
+func latestConfigWriteOp(t *testing.T, cfgPath string) string {
+	t.Helper()
+	out, code := runCLI(t, cfgPath, "--output", "json", "operation", "list")
+	if code != 0 {
+		t.Fatalf("operation list exit=%d out=%s", code, out)
+	}
+	var env struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Type   string `json:"operation_type"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("parse operations: %v (%s)", err, out)
+	}
+	for _, op := range env.Data {
+		if op.Type == "config_write" && op.Status == "committed" {
+			return op.ID
+		}
+	}
+	return ""
+}
+
+// bumpMCPRepo 将 MCP 资产改为 1.1.0（args 增加一项）并同步。
+func bumpMCPRepo(t *testing.T, dir, cfgPath string) {
+	t.Helper()
+	work := filepath.Join(dir, "work-mcp")
+	manifest := `schema_version: 1
+kind: asset
+id: mcp-filesystem
+name: MCP Filesystem
+version: 1.1.0
+type: mcp
+description: filesystem mcp server
+mcp:
+  server: filesystem
+  command: npx
+  args: ["-y", "@modelcontextprotocol/server-filesystem", "/extra"]
+  env:
+    TOKEN: "${GITHUB_TOKEN}"
+`
+	os.WriteFile(filepath.Join(work, "mcps", "filesystem", "agenthub.yaml"), []byte(manifest), 0o644)
+	gitRun(t, work, "add", ".")
+	gitRun(t, work, "commit", "-m", "bump 1.1.0")
+	gitRun(t, work, "push", "origin", "main")
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "source", "sync", "src-mcp"); code != 0 {
+		t.Fatalf("sync: %s", out)
+	}
+}
+
+// TestMCPConfigMergeRollbackToOperation：更新后按 --to-operation 回滚，恢复上一版托管键且不破坏其它内容。
+func TestMCPConfigMergeRollbackToOperation(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	cfgPath, skillsDir := setupMCPEnv(t)
+	configFile := filepath.Join(skillsDir, "config.toml")
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "install", "mcp-filesystem",
+		"--source", "src-mcp", "--target", "codex", "--scope", "global"); code != 0 {
+		t.Fatalf("install: %s", out)
+	}
+	bumpMCPRepo(t, filepath.Dir(cfgPath), cfgPath)
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "update", "mcp-filesystem"); code != 0 {
+		t.Fatalf("update exit=%d out=%s", code, out)
+	}
+	if !strings.Contains(string(mustRead(t, configFile)), "/extra") {
+		t.Fatal("update did not apply new args")
+	}
+	updOp := latestConfigWriteOp(t, cfgPath)
+	if updOp == "" {
+		t.Fatal("no config_write operation found")
+	}
+	out, code := runCLI(t, cfgPath, "--output", "json", "asset", "rollback", "mcp-filesystem", "--to-operation", updOp)
+	if code != 0 {
+		t.Fatalf("rollback to operation exit=%d out=%s", code, out)
+	}
+	content := string(mustRead(t, configFile))
+	if strings.Contains(content, "/extra") {
+		t.Errorf("rolled back entry still has new args: %s", content)
+	}
+	if !strings.Contains(content, "@modelcontextprotocol/server-filesystem") {
+		t.Errorf("old args missing after rollback: %s", content)
+	}
+	if !strings.Contains(content, "[mcp_servers.existing]") || !strings.Contains(content, "custom_field") || !strings.Contains(content, "EXISTING_KEY") {
+		t.Errorf("other server or custom fields lost after rollback: %s", content)
+	}
+	outInst, _ := runCLI(t, cfgPath, "--output", "json", "installation", "list")
+	if !contains(outInst, `"status": "rolled_back"`) {
+		t.Errorf("installation status should be rolled_back: %s", outInst)
+	}
+}
+
+// TestMCPConfigMergeRollbackToVersion：按 --to-version 找到 from_version=1.0.0 的更新备份并恢复。
+func TestMCPConfigMergeRollbackToVersion(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	cfgPath, skillsDir := setupMCPEnv(t)
+	configFile := filepath.Join(skillsDir, "config.toml")
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "install", "mcp-filesystem",
+		"--source", "src-mcp", "--target", "codex", "--scope", "global"); code != 0 {
+		t.Fatalf("install: %s", out)
+	}
+	bumpMCPRepo(t, filepath.Dir(cfgPath), cfgPath)
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "update", "mcp-filesystem"); code != 0 {
+		t.Fatalf("update exit=%d out=%s", code, out)
+	}
+	out, code := runCLI(t, cfgPath, "--output", "json", "asset", "rollback", "mcp-filesystem", "--to-version", "1.0.0")
+	if code != 0 {
+		t.Fatalf("rollback to version exit=%d out=%s", code, out)
+	}
+	if strings.Contains(string(mustRead(t, configFile)), "/extra") {
+		t.Errorf("rollback by version did not restore old args")
+	}
+}
+
+// TestMCPConfigMergeRollbackToInstallRemovesEntry：回滚到首次安装操作（之前无该 server）应移除条目。
+func TestMCPConfigMergeRollbackToInstallRemovesEntry(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	cfgPath, skillsDir := setupMCPEnv(t)
+	configFile := filepath.Join(skillsDir, "config.toml")
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "install", "mcp-filesystem",
+		"--source", "src-mcp", "--target", "codex", "--scope", "global"); code != 0 {
+		t.Fatalf("install: %s", out)
+	}
+	installOp := latestConfigWriteOp(t, cfgPath)
+	out, code := runCLI(t, cfgPath, "--output", "json", "asset", "rollback", "mcp-filesystem", "--to-operation", installOp)
+	if code != 0 {
+		t.Fatalf("rollback to install exit=%d out=%s", code, out)
+	}
+	content := string(mustRead(t, configFile))
+	if strings.Contains(content, "[mcp_servers.filesystem]") {
+		t.Errorf("rollback to install should remove managed server entry: %s", content)
+	}
+	if !strings.Contains(content, "[mcp_servers.existing]") {
+		t.Errorf("other server lost: %s", content)
+	}
+}

@@ -231,6 +231,7 @@ func newEnvCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			persistEnvSnapshots(app, views)
 			if app.Printer.JSON {
 				return app.Printer.PrintJSON(NewEnvelope("env.list", views))
 			}
@@ -256,6 +257,7 @@ func newEnvCmd(app *App) *cobra.Command {
 			}
 			p, derr := a.Detect()
 			view := envMap(a, p, derr)
+			persistEnvSnapshots(app, []map[string]any{view})
 			if app.Printer.JSON {
 				return app.Printer.PrintJSON(NewEnvelope("env.inspect", view))
 			}
@@ -279,6 +281,7 @@ func newEnvCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			persistEnvSnapshots(app, views)
 			if app.Printer.JSON {
 				return app.Printer.PrintJSON(NewEnvelope("env.doctor", views))
 			}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"agenthub.dev/agenthub/internal/adapters/agent"
 	"agenthub.dev/agenthub/internal/application/asset"
 	"agenthub.dev/agenthub/internal/application/install"
 	"agenthub.dev/agenthub/internal/application/project"
@@ -63,6 +64,40 @@ func (s *Service) Check() (*Report, error) {
 		}
 		okTrust := src.Trust == string(domain.TrustTrusted)
 		add("source_trust_"+src.ID, okTrust, src.Trust)
+	}
+	// Agent 环境可用性（10 §7）：对仍有活跃安装的平台做实时探测；
+	// 只在需要写该平台的资产时才要求可用，不因机器未装其它平台而误报。
+	agentIDs := []string{}
+	if rowsA, qerr := s.DB.Query(`SELECT DISTINCT target_agent FROM installations WHERE workspace_id=? AND status IN ('installed','updating','removing') ORDER BY target_agent`, s.Cfg.Workspace.ID); qerr == nil {
+		for rowsA.Next() {
+			var id string
+			if rowsA.Scan(&id) == nil && id != "" {
+				agentIDs = append(agentIDs, id)
+			}
+		}
+		rowsA.Close()
+	}
+	for _, id := range agentIDs {
+		a := agent.Get(id)
+		if a == nil {
+			add("agent_env_"+id, false, "unknown agent")
+			continue
+		}
+		p, derr := a.Detect()
+		switch {
+		case derr != nil:
+			add("agent_env_"+id, false, derr.Error())
+		case p.ProbeOnly:
+			add("agent_env_"+id, false, "probe-only adapter: no verified asset layout")
+		case !p.Detected:
+			add("agent_env_"+id, false, "not detected")
+		default:
+			detail := p.Version
+			if detail == "" {
+				detail = p.GlobalSkills
+			}
+			add("agent_env_"+id, true, detail)
+		}
 	}
 	// 跨来源同 ID 冲突（SRC-006：identity_conflict，不静默选源）
 	conflicts := []string{}

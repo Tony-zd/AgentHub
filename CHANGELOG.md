@@ -34,3 +34,8 @@
 - `internal/application/install` 包单测（此前 0 个）：BuildInstallPlan 的 PATH_CASEFOLD_COLLISION、PATH_ESCAPE_DETECTED、dry-run 零副作用；移除 `fault_test.go` 中声称"已由 install 单测覆盖"却不存在的虚假 skip
 - LICENSE（MIT）与版本号 `0.1.0`
 - 测试：`internal/adapters/agent` 单测（注册表顺序、能力声明、HOME 布局探测、`%APPDATA%` 候选解析、probe-only 拒绝、Codex override 兼容）；`internal/cli/agents_test.go`（env list/inspect、未知平台、WorkBuddy/Trae/CodeBuddy 安装卸载、JSON `mcpServers` 合并与漂移保护、DSH 拒绝安装、自动探测 target）
+- MCP 配置回滚（config_merge）：`UpdateConfig` 写入前备份配置到 `.agenthub-backups/<opID>.<ext>`；新增 `RollbackConfig`，`asset rollback` 按 placement 自动分流，支持 `--to-operation`（指定操作前的配置备份）、`--to-version`（查找 `from_version` 匹配的更新备份）与缺省（最近一次更新）；只替换托管键 `command/args/env`，保留其它 server 与自定义字段，Installation 置 `rolled_back`
+- workflow executor 预检：授权通过后、创建 Operation 前检查 executor 是否在 PATH；缺失返回 `ENV_UNAVAILABLE`（退出码 7），不产生执行记录
+- environments 快照落库：`env list` / `inspect` / `doctor` 将探测结果 upsert 到 `environments` 表（`detected`/`version`/`snapshot`/`checked_at`）；`governance check` 新增 `agent_env_<id>` 检查（活跃安装的目标平台需 detected 且非 probe-only）
+- `asset sync` 接入真实同步（等价于 `asset source sync --all`），移除占位命令 `newAssetSimpleCmd`
+- 测试：MCP 配置回滚 3 例（按操作/按版本/回滚到首次安装）、workflow 缺失 executor 预检、env 快照持久化与 governance agent_env、`asset sync` 别名

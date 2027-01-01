@@ -231,6 +231,7 @@ agenthub doctor
 | `agenthub asset source add <id> --url <url> [--branch main] [--name --priority --type git]` | 注册 Git 源（拒绝含凭据 URL） |
 | `agenthub asset source list` / `info <id>` | 列表 / 详情 |
 | `agenthub asset source sync [id] [--all]` | 同步并重建索引 |
+| `agenthub asset sync` | 等价于 `asset source sync --all`（同步全部已启用来源） |
 | `agenthub asset source trust <id> <trusted\|untrusted\|unknown>` | 设置信任级别 |
 | `agenthub asset source enable\|disable <id>` | 启用 / 停用（停用后同步被拒绝） |
 | `agenthub asset source remove <id>` | 移除来源记录 |
@@ -252,8 +253,8 @@ agenthub doctor
 
 | 命令 | 说明 |
 |---|---|
-| `agenthub env list` / `inspect <agent>` / `doctor` | 平台探测（目录、版本、能力、`probe_only`、`checked_paths`） |
-| `agenthub governance check` / `report` | 治理检查（配置、来源、冲突、项目声明、未完成操作、漂移、边车、备份占用） |
+| `agenthub env list` / `inspect <agent>` / `doctor` | 平台探测（目录、版本、能力、`probe_only`、`checked_paths`），结果 upsert 到 `environments` 表快照 |
+| `agenthub governance check` / `report` | 治理检查（配置、来源、Agent 环境、冲突、项目声明、未完成操作、漂移、边车、备份占用） |
 | `agenthub workflow list` / `info <id>` | 已登记工作流（来自 `type: workflow` 资产） |
 | `agenthub workflow run <id> [--arg ...] [--dry-run] [--authorize --digest <sha>]` | 单次授权后执行外部命令，见第 9 节 |
 
@@ -349,7 +350,7 @@ MCP 配置合并的备份在配置文件同目录的 `.agenthub-backups/<opID>.t
 
 - **卸载**：只删除该安装记录中、且哈希仍等于 `installed_sha256` 的文件；用户修改过的文件会拒绝并返回 `SECURITY_BLOCKED`（退出码 8），`--confirm` 才继续。`write_mode=overwritten` 的 MCP 条目在卸载时还原用户原条目（备份可用时）。
 - **更新**：先做漂移检查，输出 `changed / added / removed` 差异；同版本同修订直接 `up_to_date`；新文件若命中其它安装占用仍按冲突拒绝；失败会还原旧文件并回退 Installation 状态。
-- **回滚**：`--to-operation <op-id>` 从对应 `backups/<op-id>/` 还原该次操作备份的文件；`--to-version` 目前通过备份目录启发式匹配，可靠性低于 `--to-operation`；`placement=config_merge` 的回滚**尚未实现**。
+- **回滚**：`--to-operation <op-id>` 从对应 `backups/<op-id>/` 还原该次操作备份的文件；`--to-version` 通过备份目录启发式匹配，可靠性低于 `--to-operation`。`placement=config_merge` 走配置回滚分支：优先 `--to-operation`（读取该次写入前的 `.agenthub-backups/<op-id>.<ext>` 恢复托管键）；`--to-version <v>` 查找 `from_version=v` 的最近一次更新并用其备份；留空则回到最近一次更新的上一版。回滚只替换 `<section>.<server>` 的 `command` / `args` / `env`，其它 server 与自定义字段保留，Installation 置为 `rolled_back`。
 
 ### 7.5 未完成操作恢复（`operation recover`）
 
@@ -389,7 +390,7 @@ agenthub workflow run wf-openspec-refine --arg refine --authorize --digest <上�
 - 授权是**单次**的，绑定本次命令哈希；`--yes` 不能替代，也不写入配置。
 - 无论成功失败都会记录一条 `workflow_run` Operation、journal 与审计事件；外部命令非零退出时 Operation 记为 `failed`，CLI 仍返回结果对象（含 `exit_code`、`stdout`/`stderr` 截断、耗时）。
 - 命令构造：`<executor> [entrypoint] [--arg ...]`，工作目录 = 工作流资产目录。
-- **提醒**：目前不会预先检查 executor 是否存在；找不到命令会以普通执行失败记录（不是 `ENV_UNAVAILABLE`）。
+- **执行前预检**：授权通过后、创建 Operation 前检查 executor 是否在 `PATH` 上；找不到返回 `ENV_UNAVAILABLE`（退出码 7），不产生执行记录。
 
 ---
 
@@ -400,7 +401,9 @@ agenthub doctor
 agenthub governance check --output json
 ```
 
-`governance check` 当前包含：配置 schema 校验、来源同步状态、来源本地目录存在性、来源 trust、跨源同 ID 冲突（`identity_conflict`）、项目声明资产是否已安装、未完成 Operation、托管文件哈希漂移、边车文件、备份目录与占用（对比 `backup_max_bytes`，默认 2 GiB）、资产索引数量。
+`governance check` 当前包含：配置 schema 校验、来源同步状态、来源本地目录存在性、来源 trust、活跃安装目标平台的 Agent 环境可用性（`agent_env_<id>`，需 `detected` 且非 probe-only）、跨源同 ID 冲突（`identity_conflict`）、项目声明资产是否已安装、未完成 Operation、托管文件哈希漂移、边车文件、备份目录与占用（对比 `backup_max_bytes`，默认 2 GiB）、资产索引数量。
+
+`env list` / `inspect` / `doctor` 会把探测结果 upsert 到 `environments` 表（`detected`、`version`、`snapshot`、`checked_at`）。
 
 `doctor` 在治理检查之外还检查配置目录、数据库等基础项。**注意**：来源未设为 `trusted` 时 `doctor` 会报失败（这是策略提示，不是程序错误）。
 
@@ -425,7 +428,7 @@ agenthub governance check --output json
 
 | 错误码 | 常见原因 | 处理 |
 |---|---|---|
-| `ENV_UNAVAILABLE` | 目标平台未探测到；或选择了 DSH | `env list` / `env inspect <agent>` 确认目录与配置；DSH 需先锚定资产落点 |
+| `ENV_UNAVAILABLE` | 目标平台未探测到；选择了 DSH；或 workflow executor 不在 PATH | `env list` / `env inspect <agent>` 确认目录与配置；DSH 需先锚定资产落点；workflow 检查 executor 是否在 PATH |
 | `SECURITY_BLOCKED` | 来源未 trusted；用户修改过托管文件；来源被停用 | `asset source trust <id> trusted`；或 `--confirm`；或启用来源 |
 | `TARGET_PATH_OWNED_BY_OTHER_INSTALLATION` | 目标路径已被其它安装占用 | 先卸载占用方，或确认后 `--force-take-ownership` |
 | `ASSET_VERSION_IMMUTABLE_VIOLATION` | 同版本号内容变化（commit 变了） | 提升 Manifest 版本号后重新提交、同步 |
@@ -444,12 +447,12 @@ agenthub governance check --output json
 2. **信任是写操作前置**：新来源默认 `unknown`，安装 / 更新 / 配置写入会被阻止；同步本身允许但会带 warning。
 3. **版本不可变**：同版本改内容必须升版本号，否则同步直接失败（退出码 5）。
 4. **路径与换行**：Windows 上路径按大小写不敏感比较，词法非法（尾点/空格/保留设备名）在计划阶段拒绝；`content_hash` 依赖 checkout 换行策略，跨机器复现请在仓库加 `.gitattributes` 固定 EOL，并用 `asset info` 查 `eol_policy`。
-5. **回滚限制**：`--to-operation` 是可靠入口；首次安装只备份了“原本已存在的文件”，若全部是新建文件则没有可还原的历史内容；`--to-version` 为启发式匹配；`config_merge` 安装的回滚尚未实现。
+5. **回滚限制**：`--to-operation` 是可靠入口；file_tree 首次安装只备份了“原本已存在的文件”，若全部是新建文件则没有可还原的历史内容；`--to-version` 为启发式匹配。`config_merge` 回滚依赖写入前配置备份（更新前已备份）；若首次安装时配置文件不存在，回滚到该次安装会移除托管 server 条目。
 6. **DSH 仅探测**：`~/.dsh` 未发现文件式 skill/MCP 约定，安装会被拒绝；需要打开客户端确认资产格式后再接入。
 7. **项目级目标未实测**：项目级技能目录与 MCP 配置路径目前是约定值；平台是否需要重启或刷新才识别新技能未验证。
 8. **并发**：没有跨进程互斥锁；避免同时运行多个写同一目标目录的 agenthub 进程（唯一索引与 rename 只能兜底）。
 9. **备份保留范围**：安装/更新后按 `backup_max_count`（默认 10）与 `backup_max_bytes`（默认 2 GiB）清理 `backups/<opID>/`；MCP 的 `.agenthub-backups/` 与迁移备份 `agenthub-backup-*.db` 不参与轮转。
-10. **Workflow 执行器**：不预检 executor 是否存在，也不实现工作流编排；只记录调用结果。
+10. **Workflow 执行器**：执行前已预检 executor 是否存在（缺失退出码 7）；仍不实现工作流编排，只记录调用结果。
 11. **MCP 配置文件**：TOML 注释会丢失；JSON 会按 2 空格缩进重排。
 12. **依赖**：目前只做直接依赖记录与索引，没有完整传递闭包求解；复杂依赖需要人工确认。
 

@@ -2,8 +2,10 @@
 package governance
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"agenthub.dev/agenthub/internal/adapters/agent"
 	"agenthub.dev/agenthub/internal/application/asset"
@@ -14,6 +16,7 @@ import (
 	"agenthub.dev/agenthub/internal/domain"
 	"agenthub.dev/agenthub/internal/infrastructure/database"
 	"agenthub.dev/agenthub/internal/infrastructure/journal"
+	"agenthub.dev/agenthub/internal/infrastructure/pathnorm"
 )
 
 // Check 是一项治理检查结果。
@@ -171,6 +174,53 @@ func (s *Service) Check() (*Report, error) {
 	if err == nil {
 		add("file_drift", len(drift) == 0, detailCount(len(drift), "drifted files"))
 	}
+	// MCP 托管条目生效性（mcp_shadowed_<asset>）：
+	// 平台按“优先级最高的已存在候选文件”读取配置；若客户端实际读取的文件不是我们写入的文件，
+	// 或 CodeBuddy LOCAL 作用域（~/.codebuddy.json 的 projects.<path>.mcpServers）覆盖了同名 server，
+	// 则托管条目不会生效。
+	if rowsM, merr := s.DB.Query(`SELECT i.asset_id, i.target_agent, i.scope, IFNULL(i.project_id,''), i.target_path, IFNULL(f.relative_path,'')
+		FROM installations i LEFT JOIN installation_files f ON f.installation_id = i.id
+		WHERE i.workspace_id=? AND i.placement='config_merge' AND i.status='installed'`, s.Cfg.Workspace.ID); merr == nil {
+		type mrow struct{ asset, agentID, scope, projectID, targetPath, relPath string }
+		var mrows []mrow
+		for rowsM.Next() {
+			var m mrow
+			if rowsM.Scan(&m.asset, &m.agentID, &m.scope, &m.projectID, &m.targetPath, &m.relPath) == nil {
+				mrows = append(mrows, m)
+			}
+		}
+		rowsM.Close()
+		for _, m := range mrows {
+			ad := agent.Get(m.agentID)
+			if ad == nil {
+				add("mcp_shadowed_"+m.asset, false, "unknown agent "+m.agentID)
+				continue
+			}
+			projectPath := ""
+			if m.scope == string(domain.ScopeProject) && m.projectID != "" {
+				_ = s.DB.QueryRow(`SELECT path FROM projects WHERE id=?`, m.projectID).Scan(&projectPath)
+			}
+			eff, eerr := ad.ConfigTarget(m.scope, projectPath)
+			if eerr != nil {
+				add("mcp_shadowed_"+m.asset, false, eerr.Error())
+				continue
+			}
+			effKey, _ := pathnorm.Casefold(eff)
+			tgtKey, _ := pathnorm.Casefold(m.targetPath)
+			if effKey != tgtKey {
+				add("mcp_shadowed_"+m.asset, false, "managed entry in "+m.targetPath+" but client reads "+eff)
+				continue
+			}
+			if m.agentID == "codebuddy" && m.scope == string(domain.ScopeProject) && projectPath != "" {
+				section, _ := agent.MCPSpecOf(m.agentID)
+				if codebuddyLocalShadows(projectPath, section, m.relPath) {
+					add("mcp_shadowed_"+m.asset, false, "overridden by local scope in ~/.codebuddy.json projects[].mcpServers")
+					continue
+				}
+			}
+			add("mcp_shadowed_"+m.asset, true, m.targetPath)
+		}
+	}
 	// 边车文件存在性
 	add("sidecar", s.sidecarsPresent(), s.sidecarDetail())
 	// 备份目录与占用空间（对比 backup_max_bytes）
@@ -196,6 +246,45 @@ func (s *Service) Check() (*Report, error) {
 		}
 	}
 	return r, nil
+}
+
+// codebuddyLocalShadows 检查 CodeBuddy 的 LOCAL 作用域（~/.codebuddy.json）是否覆盖了该项目的同名 server。
+// 官方优先级：local > project > user；local 配置藏在旧版配置文件的 projects.<workspace_path>.mcpServers 中。
+func codebuddyLocalShadows(projectPath, section, relPath string) bool {
+	home, _ := os.UserHomeDir()
+	if ov := os.Getenv("AGENTHUB_CODEBUDDY_HOME_OVERRIDE"); ov != "" {
+		home = ov
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".codebuddy.json"))
+	if err != nil {
+		return false
+	}
+	var doc map[string]any
+	if json.Unmarshal(b, &doc) != nil {
+		return false
+	}
+	projects, _ := doc["projects"].(map[string]any)
+	if projects == nil {
+		return false
+	}
+	server := strings.TrimPrefix(relPath, section+".")
+	want, _ := pathnorm.Casefold(projectPath)
+	for k, v := range projects {
+		kc, _ := pathnorm.Casefold(k)
+		if kc != want {
+			continue
+		}
+		pm, _ := v.(map[string]any)
+		if pm == nil {
+			continue
+		}
+		if ms, _ := pm["mcpServers"].(map[string]any); ms != nil {
+			if _, exists := ms[server]; exists {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Service) sidecarsPresent() bool {

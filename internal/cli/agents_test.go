@@ -58,13 +58,18 @@ func makeMCPRepo(t *testing.T, dir, cfgPath string) {
 	}
 }
 
-// TestEnvListAllPlatforms 验证 env list 覆盖全部注册平台，并区分 probe-only。
+// envPlatform 把平台标识转成覆盖环境变量中段（trae-cn → TRAE_CN）。
+func envPlatform(id string) string {
+	return strings.ToUpper(strings.ReplaceAll(id, "-", "_"))
+}
+
+// TestEnvListAllPlatforms 验证 env list 覆盖全部注册平台。
 func TestEnvListAllPlatforms(t *testing.T) {
 	dir := t.TempDir()
-	for _, id := range []string{"workbuddy", "trae", "codebuddy", "codex"} {
+	for _, id := range []string{"workbuddy", "trae-cn", "trae", "codebuddy", "codex"} {
 		root := filepath.Join(dir, id)
 		os.MkdirAll(root, 0o755)
-		t.Setenv("AGENTHUB_"+strings.ToUpper(id)+"_SKILLS_OVERRIDE", root)
+		t.Setenv("AGENTHUB_"+envPlatform(id)+"_SKILLS_OVERRIDE", root)
 	}
 	dshHome := filepath.Join(dir, "dsh-home")
 	os.MkdirAll(filepath.Join(dshHome, ".dsh"), 0o755)
@@ -76,13 +81,14 @@ func TestEnvListAllPlatforms(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("env list exit=%d out=%s", code, out)
 	}
-	for _, id := range []string{"workbuddy", "trae", "codebuddy", "codex", "dsh"} {
+	for _, id := range []string{"workbuddy", "trae-cn", "trae", "codebuddy", "codex", "dsh"} {
 		if !contains(out, `"agent": "`+id+`"`) {
 			t.Errorf("env list missing %s: %s", id, out)
 		}
 	}
-	if !contains(out, `"probe_only": true`) {
-		t.Errorf("dsh should be probe_only: %s", out)
+	// 目前已无 probe-only 平台（DSH 已支持技能文件式接入）
+	if contains(out, `"probe_only": true`) {
+		t.Errorf("no platform should be probe_only now: %s", out)
 	}
 	if !contains(out, `"config_format": "json"`) || !contains(out, `"config_section": "mcpServers"`) {
 		t.Errorf("json platform config spec missing: %s", out)
@@ -120,17 +126,17 @@ func TestEnvInspectPlatform(t *testing.T) {
 	}
 }
 
-// TestInstallTargetPlatforms 验证 file_tree 安装按平台落到各自技能目录（WorkBuddy / Trae / CodeBuddy）。
+// TestInstallTargetPlatforms 验证 file_tree 安装按平台落到各自技能目录（WorkBuddy / Trae CN / Trae / CodeBuddy）。
 func TestInstallTargetPlatforms(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	for _, target := range []string{"workbuddy", "trae", "codebuddy"} {
+	for _, target := range []string{"workbuddy", "trae-cn", "trae", "codebuddy"} {
 		t.Run(target, func(t *testing.T) {
 			dir := t.TempDir()
 			targetRoot := filepath.Join(dir, target+"-skills")
 			os.MkdirAll(targetRoot, 0o755)
-			t.Setenv("AGENTHUB_"+strings.ToUpper(target)+"_SKILLS_OVERRIDE", targetRoot)
+			t.Setenv("AGENTHUB_"+envPlatform(target)+"_SKILLS_OVERRIDE", targetRoot)
 			cfgPath := prepareWorkspace(t, dir)
 
 			out, code := runCLI(t, cfgPath, "--output", "json", "asset", "install", "skill-alpha",
@@ -162,13 +168,14 @@ func TestMCPMergeJSONPlatforms(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	for _, target := range []string{"workbuddy", "trae", "codebuddy"} {
+	for _, target := range []string{"workbuddy", "trae-cn", "trae", "codebuddy"} {
 		t.Run(target, func(t *testing.T) {
 			dir := t.TempDir()
 			skillsDir := filepath.Join(dir, target+"-home")
 			os.MkdirAll(skillsDir, 0o755)
-			t.Setenv("AGENTHUB_"+strings.ToUpper(target)+"_SKILLS_OVERRIDE", skillsDir)
+			t.Setenv("AGENTHUB_"+envPlatform(target)+"_SKILLS_OVERRIDE", skillsDir)
 			cfgFile := filepath.Join(skillsDir, "mcp.json")
+			t.Setenv("AGENTHUB_"+envPlatform(target)+"_CONFIG_OVERRIDE", cfgFile)
 			orig := `{
   "theme": "dark",
   "mcpServers": {
@@ -261,8 +268,8 @@ func TestMCPMergeJSONPlatforms(t *testing.T) {
 	}
 }
 
-// TestDSHProbeOnlyAndUnknownTarget 验证 DSH 仅探测（不可安装）与未知 target 的报错。
-func TestDSHProbeOnlyAndUnknownTarget(t *testing.T) {
+// TestDSHSkillInstallAndMCPRejected 验证 DSH 技能文件式接入成功，而 MCP 走 bundle 不走 config_merge（拒绝且提示）。
+func TestDSHSkillInstallAndMCPRejected(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -276,15 +283,32 @@ func TestDSHProbeOnlyAndUnknownTarget(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("env inspect dsh exit=%d out=%s", code, out)
 	}
-	if !contains(out, `"detected": true`) || !contains(out, `"probe_only": true`) {
-		t.Errorf("dsh should be detected as probe-only: %s", out)
+	if !contains(out, `"detected": true`) || contains(out, `"probe_only": true`) {
+		t.Errorf("dsh should be detected and not probe-only: %s", out)
+	}
+	if !contains(out, `"file_tree"`) {
+		t.Errorf("dsh should declare file_tree capability: %s", out)
 	}
 
-	// 探测型平台不可安装：ENV_UNAVAILABLE（退出码 7），不猜落点
+	// 技能可安装到 ~/.dsh/skills/<asset>/SKILL.md（目录不存在时按需创建）
 	out, code = runCLI(t, cfgPath, "--output", "json", "asset", "install", "skill-alpha",
 		"--source", "src-a", "--target", "dsh", "--scope", "global")
+	if code != 0 {
+		t.Fatalf("install skill to dsh exit=%d out=%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(dshHome, ".dsh", "skills", "skill-alpha", "SKILL.md")); err != nil {
+		t.Errorf("dsh skill file not installed: %v", err)
+	}
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "uninstall", "skill-alpha"); code != 0 {
+		t.Fatalf("uninstall dsh skill exit=%d out=%s", code, out)
+	}
+
+	// MCP 资产走 config_merge → 明确拒绝（ENV_UNAVAILABLE，退出码 7），提示走 bundle
+	makeMCPRepo(t, dir, cfgPath)
+	out, code = runCLI(t, cfgPath, "--output", "json", "asset", "install", "mcp-filesystem",
+		"--source", "src-mcp", "--target", "dsh", "--scope", "global")
 	if code != 7 {
-		t.Errorf("install to probe-only dsh exit=%d, want 7; out=%s", code, out)
+		t.Errorf("install mcp to dsh exit=%d, want 7; out=%s", code, out)
 	}
 	if !contains(out, "ENV_UNAVAILABLE") {
 		t.Errorf("expected ENV_UNAVAILABLE: %s", out)
@@ -296,12 +320,77 @@ func TestDSHProbeOnlyAndUnknownTarget(t *testing.T) {
 	if code != 2 {
 		t.Errorf("unknown target exit=%d, want 2; out=%s", code, out)
 	}
-	if !contains(out, "workbuddy") || !contains(out, "trae") {
+	if !contains(out, "workbuddy") || !contains(out, "trae") || !contains(out, "trae-cn") {
 		t.Errorf("unknown target error should list supported agents: %s", out)
 	}
 }
 
-// TestInstallAutoDetectTarget 验证 --target 为空时按优先级自动探测（workbuddy 优先）。
+// TestCodeBuddyProjectJSONC 验证 CodeBuddy 项目级 MCP 写入项目根 .mcp.json（非 .codebuddy/mcp.json），
+// 且带注释/尾随逗号的 JSONC 配置可被正常解析合并并保留既有 server。
+func TestCodeBuddyProjectJSONC(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	home := filepath.Join(dir, "cb-home")
+	os.MkdirAll(filepath.Join(home, ".codebuddy"), 0o755)
+	t.Setenv("AGENTHUB_CODEBUDDY_HOME_OVERRIDE", home)
+
+	cfgPath := filepath.Join(dir, "config.yaml")
+	runCLI(t, cfgPath, "init")
+	makeMCPRepo(t, dir, cfgPath)
+
+	proj := filepath.Join(dir, "proj")
+	os.MkdirAll(proj, 0o755)
+	cfgFile := filepath.Join(proj, ".mcp.json")
+	orig := `// project mcp config (JSONC)
+{
+  "mcpServers": {
+    "existing": { "command": "node", "args": ["srv.js"], },
+  },
+}
+`
+	os.WriteFile(cfgFile, []byte(orig), 0o644)
+
+	out, code := runCLI(t, cfgPath, "--output", "json", "asset", "install", "mcp-filesystem",
+		"--source", "src-mcp", "--target", "codebuddy", "--scope", "project", "--project", proj)
+	if code != 0 {
+		t.Fatalf("install mcp to codebuddy project exit=%d out=%s", code, out)
+	}
+	if !contains(out, ".mcp.json") {
+		t.Errorf("result should reference project .mcp.json: %s", out)
+	}
+	if !contains(out, "codebuddy_project_mcp_requires_approval") {
+		t.Errorf("expected approval warning for codebuddy project mcp: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".codebuddy", "mcp.json")); err == nil {
+		t.Error("must not write legacy .codebuddy/mcp.json for project scope")
+	}
+	var doc map[string]any
+	raw := mustRead(t, cfgFile)
+	// 规范化写入：注释在重写后移除（原文已备份），输出必须是合法 JSON
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("merged project config is not valid JSON: %v\n%s", err, raw)
+	}
+	ms, _ := doc["mcpServers"].(map[string]any)
+	if _, ok := ms["existing"]; !ok {
+		t.Errorf("existing server lost: %v", ms)
+	}
+	if _, ok := ms["filesystem"]; !ok {
+		t.Errorf("managed server missing: %v", ms)
+	}
+	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "uninstall", "mcp-filesystem"); code != 0 {
+		t.Fatalf("uninstall exit=%d out=%s", code, out)
+	}
+	if err := json.Unmarshal(mustRead(t, cfgFile), &doc); err != nil {
+		t.Fatalf("parse after uninstall: %v", err)
+	}
+	ms, _ = doc["mcpServers"].(map[string]any)
+	if _, ok := ms["filesystem"]; ok {
+		t.Errorf("managed entry not removed: %v", ms)
+	}
+}
+
 func TestInstallAutoDetectTarget(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
@@ -311,10 +400,10 @@ func TestInstallAutoDetectTarget(t *testing.T) {
 	os.MkdirAll(targetRoot, 0o755)
 	t.Setenv("AGENTHUB_WORKBUDDY_SKILLS_OVERRIDE", targetRoot)
 	// 其余平台指向空目录，排除本机安装状态干扰
-	for _, id := range []string{"trae", "codebuddy", "codex", "dsh"} {
+	for _, id := range []string{"trae-cn", "trae", "codebuddy", "codex", "dsh"} {
 		empty := filepath.Join(dir, "empty-"+id)
 		os.MkdirAll(empty, 0o755)
-		t.Setenv("AGENTHUB_"+strings.ToUpper(id)+"_HOME_OVERRIDE", empty)
+		t.Setenv("AGENTHUB_"+envPlatform(id)+"_HOME_OVERRIDE", empty)
 	}
 	cfgPath := prepareWorkspace(t, dir)
 

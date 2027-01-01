@@ -5,9 +5,9 @@
 //   - 每个平台的路径规则与配置形态集中在 Spec（specs.go），不散落硬编码；
 //   - 探测结果写入 environments 快照表；测试通过环境变量注入覆盖。
 //
-// 平台优先级（自动探测顺序）：workbuddy > trae > codebuddy > codex > dsh。
-// 国内平台（WorkBuddy / Trae / CodeBuddy）为一等目标，Codex 为兼容适配器，
-// DSH 暂无已验证的文件式资产落点，仅提供探测（probe-only）。
+// 平台优先级（自动探测顺序）：workbuddy > trae-cn > trae > codebuddy > codex > dsh。
+// 国内平台（WorkBuddy / Trae 国内版 / Trae 国际版 / CodeBuddy）为一等目标，
+// Codex 为兼容适配器；DSH 支持技能文件式接入（MCP 需 Cordis bundle，暂为 config_merge 拒绝）。
 package agent
 
 import (
@@ -34,9 +34,11 @@ type Spec struct {
 	// ProjectSkillDir 是项目级技能目录（相对项目根）。空表示平台未声明。
 	ProjectSkillDir string
 	// ConfigCandidates 是用户级 MCP 配置文件候选（相对 HOME，或含 %APPDATA% 占位）。
+	// 规则与客户端一致：按顺序取第一个已存在的文件写入；都不存在时写入第一个（最高优先级）。
 	ConfigCandidates []string
-	// ProjectConfigPath 是项目级 MCP 配置文件（相对项目根）。空表示平台未声明。
-	ProjectConfigPath string
+	// ProjectConfigCandidates 是项目级 MCP 配置文件候选（相对项目根，按优先级）。
+	// 空表示平台未声明项目级 MCP 配置。
+	ProjectConfigCandidates []string
 	// ConfigFormat 是 MCP 配置文件格式：toml | json。"": 不支持 config_merge。
 	ConfigFormat string
 	// ConfigSection 是 MCP Server 表的顶层键：mcp_servers（Codex）或 mcpServers（JSON 平台）。
@@ -192,14 +194,14 @@ func (a *Adapter) Detect() (Paths, error) {
 			}
 		}
 	}
-	// 4) 探测型平台：安装痕迹目录存在即视为已安装（无已验证资产落点）
+	// 4) 探测型线索：安装痕迹目录存在即视为已安装（如 ~/.dsh、~/.trae-cn）。
+	//    注意：不再据此置 probe-only；probe-only 只由 Spec.ProbeOnly 显式声明。
 	if p.GlobalSkills == "" && p.ConfigPath == "" && p.Executable == "" {
 		for _, rel := range a.spec.ProbeDirs {
 			cand := filepath.Join(home, filepath.FromSlash(rel))
 			checked = append(checked, cand)
 			if st, err := os.Stat(cand); err == nil && st.IsDir() {
 				p.Detected = true
-				p.ProbeOnly = true
 				break
 			}
 		}
@@ -252,12 +254,17 @@ func (a *Adapter) TargetRoot(scope string, projectPath string) (string, error) {
 	if err := a.ensureDetected(); err != nil {
 		return "", err
 	}
-	if a.Paths.GlobalSkills == "" {
-		return "", errors.New(errors.CodeEnvUnavailable, map[string]any{"agent": a.spec.ID, "checked_paths": a.Paths.CheckedPaths})
-	}
 	switch domain.Scope(scope) {
 	case domain.ScopeGlobal:
-		return a.Paths.GlobalSkills, nil
+		if a.Paths.GlobalSkills != "" {
+			return a.Paths.GlobalSkills, nil
+		}
+		// 平台已探测到（可执行文件或安装痕迹目录存在），但技能目录尚未创建：
+		// 使用声明的用户级技能目录首个候选作为期望落点（安装时按需创建）。
+		if exp := a.expectedSkillDir(); exp != "" {
+			return exp, nil
+		}
+		return "", errors.New(errors.CodeEnvUnavailable, map[string]any{"agent": a.spec.ID, "checked_paths": a.Paths.CheckedPaths})
 	case domain.ScopeProject:
 		if projectPath == "" {
 			return "", errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "project", "value": ""})
@@ -282,12 +289,18 @@ func (a *Adapter) PlanInstall(assetID, scope, projectPath string) (root string, 
 }
 
 // ConfigTarget 返回 placement=config_merge 的目标配置文件路径（07 §5）。
-// 配置文件不存在时返回该平台声明的期望路径（安装时按需创建）；不猜测其它位置。
+// 多候选平台（如 CodeBuddy）的规则与客户端一致：按优先级取第一个已存在的文件；
+// 都不存在时返回最高优先级候选（安装时按需创建）；不猜测其它位置。
 func (a *Adapter) ConfigTarget(scope string, projectPath string) (string, error) {
 	if a.spec.ConfigFormat == "" {
+		reason := "no_mcp_config"
+		msg := "agent %q does not declare an MCP config file"
+		if a.spec.ID == "dsh" {
+			reason = "mcp_via_bundle"
+			msg = "agent %q manages MCP via Cordis bundles (@deepseek-ai/dsh-mcp-client), not a JSON/TOML config file; bundle placement is not implemented yet"
+		}
 		return "", errors.Newf(errors.CodeEnvUnavailable,
-			map[string]any{"agent": a.spec.ID, "reason": "no_mcp_config"},
-			"agent %q does not declare an MCP config file", a.spec.ID)
+			map[string]any{"agent": a.spec.ID, "reason": reason}, msg, a.spec.ID)
 	}
 	if err := a.ensureDetected(); err != nil {
 		return "", err
@@ -305,25 +318,60 @@ func (a *Adapter) ConfigTarget(scope string, projectPath string) (string, error)
 		if projectPath == "" {
 			return "", errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "project", "value": ""})
 		}
-		if a.spec.ProjectConfigPath == "" {
+		if len(a.spec.ProjectConfigCandidates) == 0 {
 			return "", errors.Newf(errors.CodeEnvUnavailable,
 				map[string]any{"agent": a.spec.ID, "reason": "no_project_config"},
 				"agent %q does not declare a project-level MCP config", a.spec.ID)
 		}
-		return filepath.Join(projectPath, filepath.FromSlash(a.spec.ProjectConfigPath)), nil
+		if cand := a.projectConfigPath(projectPath); cand != "" {
+			return cand, nil
+		}
+		return "", errors.New(errors.CodeEnvUnavailable, map[string]any{"agent": a.spec.ID, "checked_paths": []string{projectPath}})
 	}
 	return "", errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "scope", "value": scope}, "invalid scope %q", scope)
 }
 
-// expectedConfigPath 返回平台声明的（可能尚未创建的）用户级 MCP 配置路径。
-func (a *Adapter) expectedConfigPath() string {
-	if len(a.spec.ConfigCandidates) == 0 {
-		return ""
-	}
+// home 返回平台用户主目录（尊重 HOME_OVERRIDE 测试注入）。
+func (a *Adapter) home() string {
 	home, _ := os.UserHomeDir()
 	if ov := os.Getenv(envKey(a.spec.ID, "HOME_OVERRIDE")); ov != "" {
 		home = ov
 	}
+	return home
+}
+
+// expectedSkillDir 返回平台声明的用户级技能目录首个候选（可能尚未创建）。
+func (a *Adapter) expectedSkillDir() string {
+	if len(a.spec.UserSkillDirs) == 0 {
+		return ""
+	}
+	return filepath.Join(a.home(), filepath.FromSlash(a.spec.UserSkillDirs[0]))
+}
+
+// projectConfigPath 解析项目级 MCP 配置：按优先级取第一个已存在的候选，都不存在返回首个候选。
+func (a *Adapter) projectConfigPath(projectPath string) string {
+	var first string
+	for _, c := range a.spec.ProjectConfigCandidates {
+		cand, ok := resolveCandidate(c, projectPath)
+		if !ok {
+			continue
+		}
+		if first == "" {
+			first = cand
+		}
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	return first
+}
+
+// expectedConfigPath 返回平台声明的（可能尚未创建的）用户级 MCP 配置路径（最高优先级候选）。
+func (a *Adapter) expectedConfigPath() string {
+	if len(a.spec.ConfigCandidates) == 0 {
+		return ""
+	}
+	home := a.home()
 	for _, c := range a.spec.ConfigCandidates {
 		if cand, ok := resolveCandidate(c, home); ok {
 			return cand

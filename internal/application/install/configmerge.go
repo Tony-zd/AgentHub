@@ -94,7 +94,8 @@ type ConfigResult struct {
 	FromVersion    string `json:"from_version,omitempty"`
 	ToVersion      string `json:"to_version,omitempty"`
 	// Changed 表示条目值是否与已有值不同
-	Changed bool `json:"changed"`
+	Changed  bool     `json:"changed"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // InstallConfig 把 MCP 资产合并写入 Agent 配置文件（placement=config_merge）。
@@ -145,6 +146,16 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 		WriteMode: writeMode, EntryHash: newManagedHash, DryRun: opt.DryRun, ToVersion: version,
 	}
 	res.Changed = !existedEntry || oldManagedHash != newManagedHash
+	switch opt.TargetAgent {
+	case "trae", "trae-cn":
+		if opt.Scope == string(domain.ScopeProject) {
+			res.Warnings = append(res.Warnings, "trae_project_mcp_requires_manual_enable: Trae 项目级 MCP 默认关闭，请在「设置 > MCP」中开启项目级 MCP 开关后生效（AgentHub 不代写客户端设置）")
+		}
+	case "codebuddy":
+		if opt.Scope == string(domain.ScopeProject) {
+			res.Warnings = append(res.Warnings, "codebuddy_project_mcp_requires_approval: CodeBuddy 项目级 MCP 首次连接需要用户审批（交互弹窗，或非交互模式 --settings '{\"enabledMcpjsonServers\":[\"<server>\"]}'）")
+		}
+	}
 
 	if opt.DryRun {
 		res.State = "planned"
@@ -325,7 +336,7 @@ func readConfigDoc(path, format string) (map[string]any, bool, error) {
 	}
 	switch format {
 	case "json":
-		dec := json.NewDecoder(bytes.NewReader(b))
+		dec := json.NewDecoder(bytes.NewReader(stripJSONC(b)))
 		dec.UseNumber()
 		if err := dec.Decode(&doc); err != nil {
 			return nil, true, err
@@ -361,10 +372,21 @@ func writeConfigAtomic(path, format string, doc map[string]any) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, fmt.Sprintf(".agenthub.tmp.config.%d", time.Now().UnixNano()))
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+	tmpFile, err := os.CreateTemp(dir, ".agenthub.tmp.config.*")
+	if err != nil {
 		return err
 	}
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.Write(out); err != nil {
+		tmpFile.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Chmod(tmp, 0o644)
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err

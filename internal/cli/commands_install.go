@@ -132,7 +132,7 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 		},
 	}
 	installCmd.Flags().StringVar(&instSource, "source", "", "asset source id (required when ambiguous)")
-	installCmd.Flags().StringVar(&instTarget, "target", "", "target agent id (workbuddy|trae|codebuddy|codex|dsh); empty = auto-detect")
+	installCmd.Flags().StringVar(&instTarget, "target", "", "target agent id (workbuddy|trae-cn|trae|codebuddy|codex|dsh); empty = auto-detect")
 	installCmd.Flags().StringVar(&instScope, "scope", "global", "installation scope: global|project")
 	installCmd.Flags().StringVar(&instProject, "project", "", "project path (for scope=project)")
 	installCmd.Flags().StringVar(&instVersion, "version", "", "asset version (default: latest)")

@@ -11,7 +11,7 @@ import (
 )
 
 func TestRegistryOrderAndMCPSpec(t *testing.T) {
-	want := []string{"workbuddy", "trae", "codebuddy", "codex", "dsh"}
+	want := []string{"workbuddy", "trae-cn", "trae", "codebuddy", "codex", "dsh"}
 	got := IDs()
 	if len(got) != len(want) {
 		t.Fatalf("IDs = %v, want %v", got, want)
@@ -30,6 +30,7 @@ func TestRegistryOrderAndMCPSpec(t *testing.T) {
 
 	cases := []struct{ id, format, section string }{
 		{"workbuddy", "json", "mcpServers"},
+		{"trae-cn", "json", "mcpServers"},
 		{"trae", "json", "mcpServers"},
 		{"codebuddy", "json", "mcpServers"},
 		{"codex", "toml", "mcp_servers"},
@@ -52,7 +53,7 @@ func TestCapabilitiesPerPlatform(t *testing.T) {
 		}
 		return nil
 	}
-	for _, id := range []string{"workbuddy", "trae", "codebuddy"} {
+	for _, id := range []string{"workbuddy", "trae-cn", "trae", "codebuddy"} {
 		a := Get(id)
 		caps := a.Capabilities()
 		if hasCap(caps, "file_tree") == nil {
@@ -67,8 +68,13 @@ func TestCapabilitiesPerPlatform(t *testing.T) {
 			t.Errorf("%s config_merge = %v", id, cm)
 		}
 	}
-	if a := Get("dsh"); len(a.Capabilities()) != 0 {
-		t.Errorf("dsh capabilities = %v, want empty (probe-only)", a.Capabilities())
+	// DSH：技能可走 file_tree，但 MCP 不走配置文件合并（需 Cordis bundle）
+	dshCaps := Get("dsh").Capabilities()
+	if hasCap(dshCaps, "file_tree") == nil {
+		t.Errorf("dsh missing file_tree capability: %v", dshCaps)
+	}
+	if cm := hasCap(dshCaps, "config_merge"); cm != nil {
+		t.Errorf("dsh must not declare config_merge: %v", cm)
 	}
 	if cm := hasCap(Get("codex").Capabilities(), "config_merge"); cm == nil || cm["format"] != "toml" {
 		t.Errorf("codex config_merge = %v", cm)
@@ -117,11 +123,43 @@ func TestDetectHomeLayouts(t *testing.T) {
 		}
 	})
 
+	t.Run("trae-cn-appdata", func(t *testing.T) {
+		home := t.TempDir()
+		os.MkdirAll(filepath.Join(home, ".trae-cn", "skills", "ui-ux-pro-max"), 0o755)
+		appdata := filepath.Join(t.TempDir(), "AppData", "Roaming")
+		cfg := filepath.Join(appdata, "Trae CN", "User", "mcp.json")
+		os.MkdirAll(filepath.Dir(cfg), 0o755)
+		os.WriteFile(cfg, []byte(`{"mcpServers":{}}`), 0o644)
+		t.Setenv("AGENTHUB_TRAE_CN_HOME_OVERRIDE", home)
+		t.Setenv("APPDATA", appdata)
+
+		a := Get("trae-cn")
+		p, err := a.Detect()
+		if err != nil {
+			t.Fatalf("detect: %v", err)
+		}
+		if p.GlobalSkills != filepath.Join(home, ".trae-cn", "skills") {
+			t.Errorf("global skills = %q", p.GlobalSkills)
+		}
+		if p.ConfigPath != cfg {
+			t.Errorf("config path = %q, want %q", p.ConfigPath, cfg)
+		}
+		if p.ConfigSection != "mcpServers" {
+			t.Errorf("section = %q", p.ConfigSection)
+		}
+		// 项目级技能目录两版共用 .trae/skills
+		proj := t.TempDir()
+		root, _, err := a.PlanInstall("x", "project", proj)
+		if err != nil || root != filepath.Join(proj, ".trae", "skills") {
+			t.Errorf("project root = %q, %v", root, err)
+		}
+	})
+
 	t.Run("trae-appdata", func(t *testing.T) {
 		home := t.TempDir()
 		os.MkdirAll(filepath.Join(home, ".trae", "skills", "ui-ux-pro-max"), 0o755)
 		appdata := filepath.Join(t.TempDir(), "AppData", "Roaming")
-		cfg := filepath.Join(appdata, "Trae CN", "User", "mcp.json")
+		cfg := filepath.Join(appdata, "Trae", "User", "mcp.json")
 		os.MkdirAll(filepath.Dir(cfg), 0o755)
 		os.WriteFile(cfg, []byte(`{"mcpServers":{}}`), 0o644)
 		t.Setenv("AGENTHUB_TRAE_HOME_OVERRIDE", home)
@@ -146,20 +184,87 @@ func TestDetectHomeLayouts(t *testing.T) {
 	t.Run("codebuddy", func(t *testing.T) {
 		home := t.TempDir()
 		os.MkdirAll(filepath.Join(home, ".codebuddy", "skills", "321"), 0o755)
-		cfg := filepath.Join(home, ".codebuddy", "mcp.json")
-		os.WriteFile(cfg, []byte(`{"mcpServers":{}}`), 0o644)
+		legacy := filepath.Join(home, ".codebuddy", "mcp.json")
+		os.WriteFile(legacy, []byte(`{"mcpServers":{}}`), 0o644)
 		t.Setenv("AGENTHUB_CODEBUDDY_HOME_OVERRIDE", home)
 
 		p, err := Get("codebuddy").Detect()
 		if err != nil {
 			t.Fatalf("detect: %v", err)
 		}
-		if !p.Detected || p.GlobalSkills != filepath.Join(home, ".codebuddy", "skills") || p.ConfigPath != cfg {
+		if !p.Detected || p.GlobalSkills != filepath.Join(home, ".codebuddy", "skills") || p.ConfigPath != legacy {
 			t.Errorf("paths = %+v", p)
 		}
 	})
 
-	t.Run("dsh-probe-only", func(t *testing.T) {
+	t.Run("codebuddy-candidate-priority", func(t *testing.T) {
+		home := t.TempDir()
+		os.MkdirAll(filepath.Join(home, ".codebuddy"), 0o755)
+		legacy := filepath.Join(home, ".codebuddy", "mcp.json")
+		recommended := filepath.Join(home, ".codebuddy", ".mcp.json")
+		os.WriteFile(legacy, []byte(`{"mcpServers":{}}`), 0o644)
+		t.Setenv("AGENTHUB_CODEBUDDY_HOME_OVERRIDE", home)
+		a := Get("codebuddy")
+		// 只有废弃文件 mcp.json 时，读它（与客户端一致）
+		p, err := a.Detect()
+		if err != nil {
+			t.Fatalf("detect: %v", err)
+		}
+		if p.ConfigPath != legacy {
+			t.Errorf("config path = %q, want legacy %q", p.ConfigPath, legacy)
+		}
+		// 推荐文件 .mcp.json 出现后优先读它
+		os.WriteFile(recommended, []byte(`{"mcpServers":{}}`), 0o644)
+		p, err = a.Detect()
+		if err != nil {
+			t.Fatalf("detect: %v", err)
+		}
+		if p.ConfigPath != recommended {
+			t.Errorf("config path = %q, want recommended %q", p.ConfigPath, recommended)
+		}
+		// 都不存在时安装写入推荐路径 .mcp.json
+		home2 := t.TempDir()
+		os.MkdirAll(filepath.Join(home2, ".codebuddy"), 0o755)
+		t.Setenv("AGENTHUB_CODEBUDDY_HOME_OVERRIDE", home2)
+		got, err := Get("codebuddy").ConfigTarget("global", "")
+		if err != nil {
+			t.Fatalf("config target: %v", err)
+		}
+		if want := filepath.Join(home2, ".codebuddy", ".mcp.json"); got != want {
+			t.Errorf("config target = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("codebuddy-project-config-candidates", func(t *testing.T) {
+		home := t.TempDir()
+		os.MkdirAll(filepath.Join(home, ".codebuddy"), 0o755)
+		t.Setenv("AGENTHUB_CODEBUDDY_HOME_OVERRIDE", home)
+		a := Get("codebuddy")
+		proj := t.TempDir()
+		// 都不存在：写入项目根 .mcp.json（官方推荐，而非 .codebuddy/mcp.json）
+		got, err := a.ConfigTarget("project", proj)
+		if err != nil {
+			t.Fatalf("project config target: %v", err)
+		}
+		if want := filepath.Join(proj, ".mcp.json"); got != want {
+			t.Errorf("project config target = %q, want %q", got, want)
+		}
+		// 只有废弃的 mcp.json 时写它
+		legacy := filepath.Join(proj, "mcp.json")
+		os.WriteFile(legacy, []byte(`{"mcpServers":{}}`), 0o644)
+		got, err = a.ConfigTarget("project", proj)
+		if err != nil || got != legacy {
+			t.Errorf("project config target = %q, %v; want %q", got, err, legacy)
+		}
+		// 推荐文件出现后优先 .mcp.json
+		os.WriteFile(filepath.Join(proj, ".mcp.json"), []byte(`{"mcpServers":{}}`), 0o644)
+		got, err = a.ConfigTarget("project", proj)
+		if err != nil || got != filepath.Join(proj, ".mcp.json") {
+			t.Errorf("project config target = %q, %v", got, err)
+		}
+	})
+
+	t.Run("dsh-skill-layout", func(t *testing.T) {
 		home := t.TempDir()
 		os.MkdirAll(filepath.Join(home, ".dsh"), 0o755)
 		t.Setenv("AGENTHUB_DSH_HOME_OVERRIDE", home)
@@ -169,19 +274,31 @@ func TestDetectHomeLayouts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("dsh should be detected via ~/.dsh: %v", err)
 		}
-		if !p.Detected || !p.ProbeOnly {
+		if !p.Detected || p.ProbeOnly {
 			t.Errorf("detected=%v probe_only=%v", p.Detected, p.ProbeOnly)
 		}
-		if _, err := a.TargetRoot("global", ""); err == nil {
-			t.Error("probe-only adapter must reject TargetRoot")
+		// 技能目录尚未创建时，期望落点为 ~/.dsh/skills（安装时按需创建）
+		root, _, err := a.PlanInstall("skill-x", "global", "")
+		if err != nil {
+			t.Fatalf("TargetRoot: %v", err)
+		}
+		if want := filepath.Join(home, ".dsh", "skills"); root != want {
+			t.Errorf("dsh skill root = %q, want %q", root, want)
+		}
+		// MCP 不走配置文件合并：ConfigTarget 返回 ENV_UNAVAILABLE 并提示 bundle 机制
+		if _, err := a.ConfigTarget("global", ""); err == nil {
+			t.Error("dsh must reject ConfigTarget")
 		} else {
 			var ae *apierrors.Error
 			if !stdErrors.As(err, &ae) || ae.Code != apierrors.CodeEnvUnavailable {
-				t.Errorf("TargetRoot err = %v, want ENV_UNAVAILABLE", err)
+				t.Errorf("ConfigTarget err = %v, want ENV_UNAVAILABLE", err)
 			}
 		}
-		if _, err := a.ConfigTarget("global", ""); err == nil {
-			t.Error("probe-only adapter must reject ConfigTarget")
+		// 已存在 ~/.dsh/skills 时直接用它
+		os.MkdirAll(filepath.Join(home, ".dsh", "skills"), 0o755)
+		p2, err := Get("dsh").Detect()
+		if err != nil || p2.GlobalSkills != filepath.Join(home, ".dsh", "skills") {
+			t.Errorf("dsh global skills = %q, %v", p2.GlobalSkills, err)
 		}
 	})
 

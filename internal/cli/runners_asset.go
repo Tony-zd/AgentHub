@@ -7,19 +7,19 @@ import (
 
 // init 注入 source → asset 的索引函数（避免循环导入）。
 func init() {
-	source.SetIndexer(func(sourceID, checkoutDir, revision string) (int, error) {
+	source.SetIndexer(func(sourceID, checkoutDir, revision, eolPolicy string) (int, error) {
 		// 延迟打开 DB：用包级 holder，由 CLI 调用前设置
 		if indexHolder == nil {
 			return 0, nil
 		}
-		return indexHolder(sourceID, checkoutDir, revision)
+		return indexHolder(sourceID, checkoutDir, revision, eolPolicy)
 	})
 	implAssetList = doAssetList
 	implAssetInfo = doAssetInfo
 	implAssetValidate = doAssetValidate
 }
 
-var indexHolder func(sourceID, checkoutDir, revision string) (int, error)
+var indexHolder func(sourceID, checkoutDir, revision, eolPolicy string) (int, error)
 
 func doAssetList(app *App, query string) error {
 	cfg, err := app.loadConfig()
@@ -76,6 +76,7 @@ func doAssetInfo(app *App, id string) error {
 		app.Printer.Text("  name: %s", r.Name)
 		app.Printer.Text("  desc: %s", r.Description)
 		app.Printer.Text("  hash: %s", r.ContentHash)
+		app.Printer.Text("  eol:  %s (core.autocrlf at index time)", r.EOLPolicy)
 		if r.Conflict {
 			app.Printer.Text("  conflict: yes (multiple sources)")
 		}

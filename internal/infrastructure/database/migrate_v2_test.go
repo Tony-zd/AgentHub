@@ -36,8 +36,8 @@ func TestMigrateV1ToV2PreservesData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate v2: %v", err)
 	}
-	if len(applied) != 1 || applied[0] != 2 {
-		t.Fatalf("applied = %v, want [2]", applied)
+	if len(applied) != 2 || applied[0] != 2 || applied[1] != 3 {
+		t.Fatalf("applied = %v, want [2 3]", applied)
 	}
 	// 数据保留
 	var opType, opStatus string

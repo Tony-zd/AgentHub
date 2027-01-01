@@ -276,7 +276,8 @@ func (s *Service) Sync(id string) (*SyncResult, error) {
 	// 不可变违规（同 version 不同 revision）必须上抛并阻断同步（02 §6、05 §6）；
 	// 其他索引错误不使 sync 失败：保留旧索引，记入 warning。
 	manifests := 0
-	if idxRes, idxErr := s.indexSourceSafe(id, src.LocalPath, rev); idxErr == nil {
+	eolPolicy := effectiveEOLPolicy(src.LocalPath)
+	if idxRes, idxErr := s.indexSourceSafe(id, src.LocalPath, rev, eolPolicy); idxErr == nil {
 		manifests = idxRes
 	} else if ae, ok := idxErr.(*apierrors.Error); ok && ae.Code == apierrors.CodeVersionImmutable {
 		res.Error = idxErr.Error()
@@ -300,18 +301,29 @@ func (s *Service) Sync(id string) (*SyncResult, error) {
 }
 
 // indexSource 由 asset 索引器实现（避免 source→asset 的循环导入，使用函数变量注入）。
-var indexSource func(sourceID, checkoutDir, revision string) (int, error)
+// eolPolicy 是本次 checkout 生效的 core.autocrlf（03 §9.1 的可复现元数据）。
+var indexSource func(sourceID, checkoutDir, revision, eolPolicy string) (int, error)
 
 // SetIndexer 注入资产索引函数（在 CLI 初始化时调用）。
-func SetIndexer(fn func(sourceID, checkoutDir, revision string) (int, error)) {
+func SetIndexer(fn func(sourceID, checkoutDir, revision, eolPolicy string) (int, error)) {
 	indexSource = fn
 }
 
-func (s *Service) indexSourceSafe(id, dir, rev string) (int, error) {
+func (s *Service) indexSourceSafe(id, dir, rev, eolPolicy string) (int, error) {
 	if indexSource == nil {
 		return 0, nil
 	}
-	return indexSource(id, dir, rev)
+	return indexSource(id, dir, rev, eolPolicy)
+}
+
+// effectiveEOLPolicy 返回 checkout 仓库生效的 core.autocrlf（true / false / input）。
+// 未设置（既无仓库级也无全局/系统级配置）时返回 "unset"；03 §9.1 要求记录该值以保证可复现。
+func effectiveEOLPolicy(dir string) string {
+	v := strings.ToLower(gitOut(dir, "config", "--get", "core.autocrlf"))
+	if v == "" {
+		return "unset"
+	}
+	return v
 }
 
 func (s *Service) markFailed(id, reason string) {

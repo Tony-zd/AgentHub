@@ -78,9 +78,9 @@ func runSourceSync(app *App, id string, all bool) error {
 	defer db.Close()
 	svc := source.New(db, cfg)
 	// 注入资产索引器：sync 成功后扫描 manifest 并建索引（Task 6）
-	indexHolder = func(sourceID, checkoutDir, revision string) (int, error) {
+	indexHolder = func(sourceID, checkoutDir, revision, eolPolicy string) (int, error) {
 		asvc := asset.New(db, cfg)
-		res, err := asvc.IndexSource(sourceID, checkoutDir, revision)
+		res, err := asvc.IndexSource(sourceID, checkoutDir, revision, eolPolicy)
 		if err != nil {
 			return 0, err
 		}

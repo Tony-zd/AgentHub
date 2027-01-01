@@ -44,11 +44,20 @@ jobs:
       - name: Run go version & module gate
         run: bash scripts/check-go-mod.sh
 
-  # 完整测试套件（测试使用 cmd 执行外部命令，需 Windows 环境）
+  # 完整测试套件（双平台）：workflow 外部命令测试按平台取 cmd / sh，
+  # 并显式固定 git core.autocrlf（windows=true / ubuntu=false），让两种换行策略都被真实覆盖。
   test:
-    name: tests (windows)
-    runs-on: windows-latest
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            autocrlf: "false"
+          - os: windows-latest
+            autocrlf: "true"
     steps:
       - uses: actions/checkout@v4
 
@@ -59,12 +68,17 @@ jobs:
           check-latest: false
           cache: true
 
-      - name: Show toolchain and git version
+      - name: Show toolchain and pin git eol policy
+        shell: bash
         run: |
           go version
           git --version
+          echo "os=${{ matrix.os }} autocrlf=${{ matrix.autocrlf }}"
+          git config --global core.autocrlf "${{ matrix.autocrlf }}"
+          echo "effective core.autocrlf=$(git config --get core.autocrlf)"
 
       - name: Verify modules
+        shell: bash
         run: |
           go mod verify
           go mod tidy -diff

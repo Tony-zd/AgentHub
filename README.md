@@ -65,7 +65,7 @@ internal/
   adapters/agent/codex/       Codex Adapter（探测契约、目标路径解析）
   infrastructure/             database / journal / pathnorm / urlscrub
 scripts/check-go-mod.sh       Go 版本与模块门禁（本地与 CI 共用）
-.github/workflows/ci.yml      CI：ubuntu 门禁 + windows 测试
+.github/workflows/ci.yml      CI：ubuntu 门禁 + ubuntu/windows 双平台测试
 ```
 
 ## 开发与测试
@@ -81,13 +81,15 @@ go build -o bin/agenthub.exe ./cmd/agenthub
 | 作业 | 运行环境 | 内容 |
 |---|---|---|
 | `go version & module gate` | ubuntu-latest | 按 `go.mod` 的 `go` 指令装配工具链（`GOTOOLCHAIN=local`，禁止静默升级）；`scripts/check-go-mod.sh`：go 指令格式、工具链 ≥ 声明版本、禁止本地路径 `replace`、`go mod verify`、`go mod tidy -diff`、gofmt、`go vet`、本机与 `linux/amd64` 构建（`CGO_ENABLED=0`） |
-| `tests (windows)` | windows-latest | `go mod verify` + `go mod tidy -diff` + `go vet ./...` + `go test ./... -count=1 -timeout 20m`（测试用 `cmd` 执行外部命令，故需 Windows） |
+| `tests (ubuntu / windows)` | ubuntu-latest（`core.autocrlf=false`）与 windows-latest（`core.autocrlf=true`）矩阵 | 显式固定运行器 git 换行策略并打印生效值；`go mod verify` + `go mod tidy -diff` + `go vet ./...` + `go test ./... -count=1 -timeout 20m`。workflow 外部命令测试按平台取 `cmd /c` 或 `sh -c`，两平台都覆盖 |
 
 Go 版本策略：`go.mod` 的 `go` 指令是可构建的最低版本；升级该指令必须同步改动依赖与代码，并在 PR 中说明。
 
+测试的换行策略依赖：所有测试对 `core.autocrlf` 要么显式设置（仓库级），要么用 `TrimSpace`/字节级断言，不依赖运行器全局配置；CI 用两种全局取值各跑一遍以固化该性质。`asset_versions.eol_policy` 记录建索引时的 `core.autocrlf`（`true`/`false`/`input`/`unset`），`asset info` 可查看。
+
 测试覆盖：错误码退出码契约、枚举与状态迁移、路径规范化、URL scrub、Manifest 校验与哈希、迁移（含部分唯一索引/外键/不可变版本约束）、
 init 幂等与隔离、project 全流程、source 本地仓库同步、资产索引与跨源冲突、安装 dry-run/安装/重复安装冲突、
-修改文件卸载保护（退出码 8）、trust 阻断（退出码 8）、不可变版本违规（退出码 5）、DB 删除后重建与边车保留、`--yes` 不可越权；asset update（dry-run/变更 diff/增删文件/漂移保护）、operation list/info（journal 重放）/recover（判定表与崩溃模拟）；workflow 登记与外部调用（dry-run、未授权 EXECUTE_AUTH_REQUIRED、授权 digest 绑定、执行结果与失败记录）；MCP 配置合并（TOML 合并保留用户字段、env 引用不展开、修改保护 exit 8、overwritten 卸载还原）。
+修改文件卸载保护（退出码 8）、trust 阻断（退出码 8）、不可变版本违规（退出码 5）、DB 删除后重建与边车保留、`--yes` 不可越权；asset update（dry-run/变更 diff/增删文件/漂移保护）、operation list/info（journal 重放）/recover（判定表与崩溃模拟）；workflow 登记与外部调用（dry-run、未授权 EXECUTE_AUTH_REQUIRED、授权 digest 绑定、执行结果与失败记录；PATH 上的脚本垫片 executor：Windows `.cmd` / POSIX 脚本）；MCP 配置合并（TOML 合并保留用户字段、env 引用不展开、修改保护 exit 8、overwritten 卸载还原）；autocrlf 换行契约（同一提交 CRLF/LF 两种 checkout 的 content_hash 必不同、eol_policy 记录、CRLF 字节原样安装且卸载不误报漂移）。
 
 ## 许可
 

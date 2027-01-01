@@ -20,14 +20,17 @@ import (
 
 // Record 是资产视图模型。
 type Record struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Type         string   `json:"type"`
-	Description  string   `json:"description"`
-	SourceID     string   `json:"source_id"`
-	Version      string   `json:"version,omitempty"`
-	Revision     string   `json:"revision,omitempty"`
-	ContentHash  string   `json:"content_hash,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Description string `json:"description"`
+	SourceID    string `json:"source_id"`
+	Version     string `json:"version,omitempty"`
+	Revision    string `json:"revision,omitempty"`
+	ContentHash string `json:"content_hash,omitempty"`
+	// EOLPolicy 是建立该版本索引时 checkout 生效的 core.autocrlf（true/false/input/unset）。
+	// 03 §9.1：单文件哈希按原始字节计算、不做换行归一，因此必须记录 eol 策略用于复现。
+	EOLPolicy    string   `json:"eol_policy,omitempty"`
 	RelativePath string   `json:"relative_path,omitempty"`
 	Tags         []string `json:"tags"`
 	Status       string   `json:"status"`
@@ -55,7 +58,8 @@ type SyncResult struct {
 
 // IndexSource 扫描来源的 checkout 目录并重建资产索引（03 §8 / 09 §3）。
 // 同步失败不影响旧索引（调用方在 source.Sync 成功后调用本方法）。
-func (s *Service) IndexSource(sourceID, checkoutDir, revision string) (*SyncResult, error) {
+// eolPolicy 是本次 checkout 生效的 core.autocrlf，随版本记录（03 §9.1）。
+func (s *Service) IndexSource(sourceID, checkoutDir, revision, eolPolicy string) (*SyncResult, error) {
 	var workspaceID string
 	if err := s.DB.QueryRow(`SELECT workspace_id FROM asset_sources WHERE id=?`, sourceID).Scan(&workspaceID); err != nil {
 		return nil, err
@@ -106,10 +110,10 @@ func (s *Service) IndexSource(sourceID, checkoutDir, revision string) (*SyncResu
 			vid := fmt.Sprintf("%s:%s:%s", sourceID, m.ID, m.Version)
 			comp, _ := json.Marshal(m.Compatibility)
 			if _, err := tx.Exec(`INSERT INTO asset_versions
-				(id, workspace_id, source_id, asset_id, version, revision, revision_kind, commit_sha, content_hash, hash_algo_version, manifest_hash, compatibility, created_at)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				(id, workspace_id, source_id, asset_id, version, revision, revision_kind, commit_sha, content_hash, hash_algo_version, eol_policy, manifest_hash, compatibility, created_at)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				vid, workspaceID, sourceID, m.ID, m.Version, revision, string(domain.RevGitCommit), revision,
-				a.ContentHash, manifest.HashAlgoVersion, a.ManifestHash, string(comp), now); err != nil {
+				a.ContentHash, manifest.HashAlgoVersion, eolPolicy, a.ManifestHash, string(comp), now); err != nil {
 				return nil, err
 			}
 		} else if err != nil {
@@ -138,7 +142,7 @@ func (s *Service) IndexSource(sourceID, checkoutDir, revision string) (*SyncResu
 func (s *Service) List(query string) ([]*Record, error) {
 	like := "%" + strings.ToLower(strings.TrimSpace(query)) + "%"
 	rows, err := s.DB.Query(`SELECT a.id, a.name, a.type, a.description, a.source_id, a.relative_path, a.tags, a.status,
-			COALESCE(v.version,''), COALESCE(v.revision,''), COALESCE(v.content_hash,'')
+			COALESCE(v.version,''), COALESCE(v.revision,''), COALESCE(v.content_hash,''), COALESCE(v.eol_policy,'')
 		FROM assets a
 		LEFT JOIN asset_versions v ON v.source_id = a.source_id AND v.asset_id = a.id
 		WHERE lower(a.id) LIKE ? OR lower(a.name) LIKE ? OR lower(a.description) LIKE ? OR lower(a.tags) LIKE ?
@@ -151,7 +155,7 @@ func (s *Service) List(query string) ([]*Record, error) {
 	for rows.Next() {
 		var r Record
 		var tags string
-		if err := rows.Scan(&r.ID, &r.Name, &r.Type, &r.Description, &r.SourceID, &r.RelativePath, &tags, &r.Status, &r.Version, &r.Revision, &r.ContentHash); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Type, &r.Description, &r.SourceID, &r.RelativePath, &tags, &r.Status, &r.Version, &r.Revision, &r.ContentHash, &r.EOLPolicy); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(tags), &r.Tags)
@@ -177,7 +181,7 @@ func (s *Service) List(query string) ([]*Record, error) {
 // Get 按 id 查资产（可能多来源，返回全部）。
 func (s *Service) Get(id string) ([]*Record, error) {
 	rows, err := s.DB.Query(`SELECT a.id, a.name, a.type, a.description, a.source_id, a.relative_path, a.tags, a.status,
-			COALESCE(v.version,''), COALESCE(v.revision,''), COALESCE(v.content_hash,'')
+			COALESCE(v.version,''), COALESCE(v.revision,''), COALESCE(v.content_hash,''), COALESCE(v.eol_policy,'')
 		FROM assets a
 		LEFT JOIN asset_versions v ON v.source_id = a.source_id AND v.asset_id = a.id
 		WHERE a.id = ? ORDER BY a.source_id`, id)
@@ -189,7 +193,7 @@ func (s *Service) Get(id string) ([]*Record, error) {
 	for rows.Next() {
 		var r Record
 		var tags string
-		if err := rows.Scan(&r.ID, &r.Name, &r.Type, &r.Description, &r.SourceID, &r.RelativePath, &tags, &r.Status, &r.Version, &r.Revision, &r.ContentHash); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Type, &r.Description, &r.SourceID, &r.RelativePath, &tags, &r.Status, &r.Version, &r.Revision, &r.ContentHash, &r.EOLPolicy); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(tags), &r.Tags)
@@ -236,7 +240,10 @@ func (s *Service) ValidateAll() ([]*SyncResult, error) {
 	for _, x := range srcs {
 		var rev string
 		_ = s.DB.QueryRow(`SELECT COALESCE(last_commit,'') FROM asset_sources WHERE id=?`, x.id).Scan(&rev)
-		res, err := s.IndexSource(x.id, x.path, rev)
+		// 复用上次记录的 eol 策略（validate 不重新 checkout，无法重新探测）
+		var eol string
+		_ = s.DB.QueryRow(`SELECT COALESCE(eol_policy,'') FROM asset_versions WHERE source_id=? ORDER BY created_at DESC LIMIT 1`, x.id).Scan(&eol)
+		res, err := s.IndexSource(x.id, x.path, rev, eol)
 		if err != nil {
 			return out, err
 		}

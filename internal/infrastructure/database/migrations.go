@@ -6,7 +6,9 @@ package database
 import (
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -22,6 +24,7 @@ type Migration struct {
 var migrations = []Migration{
 	{Version: 1, Name: "initial_schema", SQL: schemaV1},
 	{Version: 2, Name: "workflow_run_operation", SQL: schemaV2},
+	{Version: 3, Name: "asset_version_eol_policy", SQL: schemaV3},
 }
 
 // SchemaVersion 返回当前代码期望的 schema 版本。
@@ -75,7 +78,7 @@ func Migrate(db *sql.DB, backupDir string) ([]int, error) {
 			continue
 		}
 		if backupDir != "" && current > 0 {
-			if err := Backup(db, backupDir); err != nil {
+			if _, err := Backup(db, backupDir); err != nil {
 				return applied, err
 			}
 		}
@@ -106,13 +109,14 @@ func Migrate(db *sql.DB, backupDir string) ([]int, error) {
 }
 
 // Backup 使用 VACUUM INTO 生成数据库快照（09 §4：不得直接拷贝 .db 漏掉 -wal）。
-func Backup(db *sql.DB, dir string) error {
-	// 调用方保证 dir 存在
-	target := strings.TrimRight(dir, `\/`) + `/agenthub-backup.db`
+func Backup(db *sql.DB, dir string) (string, error) {
+	// 调用方保证 dir 存在。文件名带纳秒时间戳：同一次进程内连续升级多个版本时
+	// VACUUM INTO 不会因目标文件已存在而失败（每个待执行迁移各备份一次）。
+	target := filepath.Join(dir, "agenthub-backup-"+time.Now().UTC().Format("20060102T150405.000000000")+".db")
 	if _, err := db.Exec(`VACUUM INTO ?`, target); err != nil {
-		return fmt.Errorf("vacuum into %s: %w", target, err)
+		return "", fmt.Errorf("vacuum into %s: %w", target, err)
 	}
-	return nil
+	return target, nil
 }
 
 func ensureMigrationsTable(db *sql.DB) error {
@@ -384,4 +388,11 @@ DROP TABLE operations;
 ALTER TABLE operations_new RENAME TO operations;
 
 PRAGMA foreign_keys=ON;
+`
+
+// schemaV3 为 asset_versions 增加 eol_policy：记录建立版本索引时 checkout 生效的
+// core.autocrlf（true / false / input / unset）。content_hash 按原始字节计算、不做
+// 换行归一（03 §9.1），因此必须记录 eol 策略才能复现同一哈希。
+const schemaV3 = `
+ALTER TABLE asset_versions ADD COLUMN eol_policy TEXT NOT NULL DEFAULT '';
 `

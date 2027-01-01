@@ -2,6 +2,7 @@ package database
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -18,8 +19,8 @@ func TestMigrateAndSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if len(applied) != 2 || applied[0] != 1 || applied[1] != 2 {
-		t.Fatalf("applied = %v, want [1 2]", applied)
+	if len(applied) != 3 || applied[0] != 1 || applied[1] != 2 || applied[2] != 3 {
+		t.Fatalf("applied = %v, want [1 2 3]", applied)
 	}
 	// 幂等：再跑一次不应重复应用
 	applied2, err := Migrate(db, dir)
@@ -136,12 +137,32 @@ func TestBackupCreatesFile(t *testing.T) {
 	if _, err := Migrate(db, dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := Backup(db, dir); err != nil {
+	target, err := Backup(db, dir)
+	if err != nil {
 		t.Fatalf("backup: %v", err)
 	}
-	// 备份文件应存在（VACUUM INTO 产物）
-	if _, err := sql.Open("sqlite", "file:"+dir+"/agenthub-backup.db"); err != nil {
-		// 仅验证可打开：使用 Open 会配置 pragma，可能失败在目录 db 不存在，改用 raw
-		t.Log("raw open attempted")
+	if fi, err := os.Stat(target); err != nil || fi.Size() == 0 {
+		t.Fatalf("backup file missing or empty: %s (%v)", target, err)
+	}
+	// 备份是一致性快照：可独立打开并读到迁移记录
+	raw, err := sql.Open("sqlite", "file:"+target)
+	if err != nil {
+		t.Fatalf("open backup: %v", err)
+	}
+	defer raw.Close()
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
+		t.Fatalf("query backup schema_migrations: %v", err)
+	}
+	if n == 0 {
+		t.Error("backup snapshot has no schema_migrations rows")
+	}
+	// 同目录再备份不得因文件名冲突失败（多条迁移连续执行）
+	second, err := Backup(db, dir)
+	if err != nil {
+		t.Fatalf("second backup: %v", err)
+	}
+	if second == target {
+		t.Errorf("second backup reused file name %s", target)
 	}
 }

@@ -19,3 +19,8 @@
 - 测试：错误码契约、枚举状态机、路径、URL scrub、Manifest 哈希、迁移约束、CLI 全流程、故障注入（路径穿越、不可变违规、DB 重建、--yes 越权）
 - CI（`.github/workflows/ci.yml`）：ubuntu 作业执行 `scripts/check-go-mod.sh`（go 指令格式、工具链 ≥ 声明版本、禁止本地路径 replace、`go mod verify`、`go mod tidy -diff`、gofmt、`go vet`、本机与 linux/amd64 构建，`GOTOOLCHAIN=local` + `CGO_ENABLED=0`）；windows 作业执行 `go mod verify` + `go mod tidy -diff` + `go vet` + 全量 `go test`（限定 30 分钟超时）
 - 全仓 `gofmt -w cmd internal` 对齐（30 个文件常量块/注释格式），使 gofmt 门禁可用
+- 迁移 v3：`asset_versions.eol_policy` 记录建立版本索引时 checkout 生效的 `core.autocrlf`（`true`/`false`/`input`/`unset`）；`source sync` 读取并随版本写入；`asset info`/`asset list` 输出 `eol_policy`
+- 修复：迁移备份文件名固定导致同一次进程内连续执行多个待升级迁移时 `VACUUM INTO` 撞名失败；改为 `agenthub-backup-<UTC 纳秒时间戳>.db`，`Backup` 返回生成路径，并补"连续两次备份文件名不同"断言
+- 测试（Windows cmd / 跨平台）：workflow 外部命令测试按平台取解释器（Windows `cmd /c`，POSIX `sh -c`）；新增 PATH 垫片 executor 测试（Windows `.cmd`、POSIX 可执行脚本）覆盖 npm 全局安装 CLI 的真实形态与退出码传递
+- 测试（git autocrlf）：新增 `autocrlf_test.go`（同一提交在 `core.autocrlf=true/false` 下 content_hash 必须不同、`eol_policy` 记录、CRLF 字节原样安装、卸载不误报漂移、再同步幂等）与 `effectiveEOLPolicy` 单测（unset/true/false/input）
+- CI：`test` 作业改为 ubuntu + windows 矩阵，显式固定 `core.autocrlf` 为 `false` / `true` 并打印生效值；双平台跑全量测试

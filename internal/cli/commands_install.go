@@ -2,13 +2,13 @@ package cli
 
 import (
 	"database/sql"
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
-	"agenthub.dev/agenthub/internal/adapters/agent/codex"
+	"agenthub.dev/agenthub/internal/adapters/agent"
 	"agenthub.dev/agenthub/internal/application/install"
 	"agenthub.dev/agenthub/internal/config"
 	"agenthub.dev/agenthub/internal/domain"
@@ -42,8 +42,12 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 				return err
 			}
 
-			// 目标路径由 Codex Adapter 决定（不硬编码）
-			adapter := codexAdapter()
+			// 目标平台解析：--target 显式指定，否则按配置默认或环境自动探测（不硬编码平台）
+			adapter, targetID, err := resolveTarget(cfg, instTarget)
+			if err != nil {
+				return err
+			}
+			instTarget = targetID
 			projectPath := instProject
 
 			// MCP 资产：placement=config_merge（07 §5），合并写入 Agent 配置文件
@@ -52,6 +56,7 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 				return terr
 			}
 			if typ == "mcp" {
+				mcpFormat, mcpSection := adapter.MCPConfigFormat()
 				cfgPath, cerr := adapter.ConfigTarget(instScope, projectPath)
 				if cerr != nil {
 					return cerr
@@ -62,7 +67,8 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 				res, ierr := svc.InstallConfig(install.ConfigInstallOptions{
 					SourceID: instSource, AssetID: assetID, Version: instVersion,
 					TargetAgent: instTarget, Scope: instScope, ProjectID: instProject,
-					ConfigPath: cfgPath, DryRun: instDryRun,
+					ConfigPath: cfgPath, ConfigFormat: mcpFormat, ConfigSection: mcpSection,
+					DryRun: instDryRun,
 				})
 				if ierr != nil {
 					return ierr
@@ -71,10 +77,10 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 					return app.Printer.PrintJSON(NewEnvelope("asset.install", res))
 				}
 				if instDryRun {
-					app.Printer.Text("DRY RUN: merge mcp_servers.%s -> %s (write_mode=%s, changed=%v)", res.Server, res.ConfigPath, res.WriteMode, res.Changed)
+					app.Printer.Text("DRY RUN: merge %s.%s -> %s (%s, write_mode=%s, changed=%v)", res.Section, res.Server, res.ConfigPath, res.Format, res.WriteMode, res.Changed)
 					return nil
 				}
-				app.Printer.Text("installed %s (merge mcp_servers.%s -> %s, op %s, state %s)", assetID, res.Server, res.ConfigPath, res.OperationID, res.State)
+				app.Printer.Text("installed %s (merge %s.%s -> %s, op %s, state %s)", assetID, res.Section, res.Server, res.ConfigPath, res.OperationID, res.State)
 				return nil
 			}
 
@@ -126,7 +132,7 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 		},
 	}
 	installCmd.Flags().StringVar(&instSource, "source", "", "asset source id (required when ambiguous)")
-	installCmd.Flags().StringVar(&instTarget, "target", "codex", "target agent")
+	installCmd.Flags().StringVar(&instTarget, "target", "", "target agent id (workbuddy|trae|codebuddy|codex|dsh); empty = auto-detect")
 	installCmd.Flags().StringVar(&instScope, "scope", "global", "installation scope: global|project")
 	installCmd.Flags().StringVar(&instProject, "project", "", "project path (for scope=project)")
 	installCmd.Flags().StringVar(&instVersion, "version", "", "asset version (default: latest)")
@@ -161,7 +167,7 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 				if app.Printer.JSON {
 					return app.Printer.PrintJSON(NewEnvelope("asset.uninstall", cres))
 				}
-				app.Printer.Text("uninstalled %s (removed mcp_servers.%s from %s, state %s)", args[0], cres.Server, cres.ConfigPath, cres.State)
+				app.Printer.Text("uninstalled %s (removed %s.%s from %s, state %s)", args[0], cres.Section, cres.Server, cres.ConfigPath, cres.State)
 				return nil
 			}
 			res, err := svc.Uninstall(args[0], confirm)
@@ -246,7 +252,7 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 				if app.Printer.JSON {
 					return app.Printer.PrintJSON(NewEnvelope("asset.update", cres))
 				}
-				app.Printer.Text("updated %s %s -> %s (merge mcp_servers.%s, state %s)", assetID, cres.FromVersion, cres.ToVersion, cres.Server, cres.State)
+				app.Printer.Text("updated %s %s -> %s (merge %s.%s, state %s)", assetID, cres.FromVersion, cres.ToVersion, cres.Section, cres.Server, cres.State)
 				return nil
 			}
 			// 目标根沿用现安装的 target_path
@@ -281,16 +287,35 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 	return []*cobra.Command{installCmd, uninstallCmd, rollbackCmd, updateCmd}
 }
 
-// codexAdapter 构造 Codex Adapter（环境变量 AGETHUB_CODEX_SKILLS_OVERRIDE 供测试注入）。
-func codexAdapter() *codex.Adapter {
-	if ov := os.Getenv("AGENTHUB_CODEX_SKILLS_OVERRIDE"); ov != "" {
-		return &codex.Adapter{Override: &codex.Paths{
-			Executable: ov, Version: "test", GlobalSkills: ov,
-			ConfigPath: filepath.Join(ov, "config.toml"), Detected: true,
-			CheckedPaths: []string{ov},
-		}}
+// resolveTarget 解析目标平台：显式 --target / 配置默认 / 按优先级自动探测。
+func resolveTarget(cfg *config.Config, target string) (*agent.Adapter, string, error) {
+	if target == "" && cfg != nil {
+		target = cfg.Defaults.Agent
 	}
-	return &codex.Adapter{}
+	if target != "" {
+		a := agent.Get(target)
+		if a == nil {
+			return nil, "", errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "target", "value": target},
+				"unknown target agent %q (supported: %s)", target, strings.Join(agent.IDs(), ", "))
+		}
+		return a, target, nil
+	}
+	var notes []string
+	for _, a := range agent.All() {
+		p, derr := a.Detect()
+		if derr == nil && p.Detected && !p.ProbeOnly {
+			return a, a.ID(), nil
+		}
+		switch {
+		case derr != nil:
+			notes = append(notes, a.ID()+": not detected")
+		case p.Detected && p.ProbeOnly:
+			notes = append(notes, a.ID()+": probe-only (no verified asset layout)")
+		default:
+			notes = append(notes, a.ID()+": not detected")
+		}
+	}
+	return nil, "", errors.New(errors.CodeEnvUnavailable, map[string]any{"agent": "auto", "checked_agents": notes})
 }
 
 // checkTrust 实施 trust 判定表（10 §4.1）：解析 asset 所在 source，检查 trust。
@@ -371,17 +396,26 @@ func collectAssetFiles(db *sql.DB, assetID, sourceID, targetRoot string) ([]inst
 	return files, nil
 }
 
-// envView 返回环境探测快照（env 命令用）。
+// envView 返回全部平台的环境探测快照（env 命令用）。
 func envView() ([]map[string]any, error) {
-	a := codexAdapter()
-	p, err := a.Detect()
-	var out []map[string]any
-	out = append(out, map[string]any{
-		"agent": "codex", "detected": p.Detected, "version": p.Version,
-		"global_skills": p.GlobalSkills, "config_path": p.ConfigPath,
+	views := []map[string]any{}
+	for _, a := range agent.All() {
+		p, derr := a.Detect()
+		views = append(views, envMap(a, p, derr))
+	}
+	return views, nil
+}
+
+// envMap 把单个平台的探测结果扁平化为 JSON 可输出结构。
+func envMap(a *agent.Adapter, p agent.Paths, err error) map[string]any {
+	return map[string]any{
+		"agent": a.ID(), "display_name": a.DisplayName(),
+		"detected": p.Detected, "probe_only": p.ProbeOnly,
+		"version": p.Version, "global_skills": p.GlobalSkills,
+		"config_path": p.ConfigPath, "config_format": p.ConfigFormat, "config_section": p.ConfigSection,
+		"capabilities":  a.Capabilities(),
 		"checked_paths": p.CheckedPaths, "error": errToString(err),
-	})
-	return out, nil
+	}
 }
 
 func errToString(err error) string {
@@ -390,8 +424,6 @@ func errToString(err error) string {
 	}
 	return err.Error()
 }
-
-var _ = json.Marshal
 
 // assetTypeOf 查询资产类型（用于决定 placement）。
 func assetTypeOf(db *sql.DB, assetID, sourceID string) (string, error) {

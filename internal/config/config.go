@@ -99,7 +99,8 @@ func DefaultConfig(cfgDir string) *Config {
 		},
 		Defaults: DefaultsConfig{
 			AssetSource: "personal-ai-assets",
-			Agent:       "codex",
+			// Agent 留空 = 自动探测（按 workbuddy > trae > codebuddy > codex 顺序）；显式填写则固定平台
+			Agent: "",
 		},
 		Paths: PathsConfig{
 			Database:    filepath.Join(cfgDir, "agenthub.db"),

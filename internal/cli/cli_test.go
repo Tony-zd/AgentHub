@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 // runCLI 在隔离目录跑 CLI，返回 stdout。
+// 注意：必须边执行边读管道——Windows 匿名管道缓冲区只有约 4KB，同步输出较大 JSON
+// （如 env list）后再读会写端阻塞死锁。
 func runCLI(t *testing.T, cfgPath string, args ...string) (string, int) {
 	t.Helper()
 	oldOut := os.Stdout
@@ -15,14 +19,20 @@ func runCLI(t *testing.T, cfgPath string, args ...string) (string, int) {
 	os.Stdout, os.Stderr = w, w
 	oldArgs := os.Args
 	os.Args = append([]string{"agenthub", "--config", cfgPath}, args...)
+
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&buf, r)
+		close(done)
+	}()
 	code := Execute()
 	w.Close()
 	os.Stdout, os.Stderr = oldOut, oldErr
 	os.Args = oldArgs
-	buf := make([]byte, 1<<20)
-	n, _ := r.Read(buf)
+	<-done
 	r.Close()
-	return string(buf[:n]), code
+	return buf.String(), code
 }
 
 func TestInitIdempotentAndIsolated(t *testing.T) {

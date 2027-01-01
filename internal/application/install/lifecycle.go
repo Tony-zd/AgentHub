@@ -91,9 +91,10 @@ func New(db *database.DB, cfg *config.Config) *Service { return &Service{DB: db,
 func (s *Service) BuildInstallPlan(opt Options) (*Plan, error) {
 	if opt.TargetAgent == "" {
 		opt.TargetAgent = s.Cfg.Defaults.Agent
-		if opt.TargetAgent == "" {
-			opt.TargetAgent = "codex"
-		}
+	}
+	if opt.TargetAgent == "" {
+		// 不硬编码平台：未指定目标且配置无默认时，由 CLI 先按环境探测解析后传入
+		return nil, errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "target", "value": ""})
 	}
 	if opt.Scope == "" {
 		opt.Scope = string(domain.ScopeGlobal)

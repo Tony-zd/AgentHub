@@ -34,10 +34,26 @@ agenthub doctor
 | 资产索引 | `asset list\|search\|info\|validate`（Manifest 校验、content_hash v1、跨源冲突标记） | 已实现 |
 | 安装生命周期 | `asset install\|update\|uninstall\|rollback`（dry-run / 事务 / 备份 / 边车文件；MCP 走 `placement=config_merge` 配置合并） | 已实现 |
 | 安装查询 | `installation list\|info`、`operation list\|info\|recover` | 已实现 |
-| 环境 | `env list\|inspect\|doctor`（Codex Adapter） | 已实现 |
+| 环境 | `env list\|inspect\|doctor`（多平台 Adapter：WorkBuddy / Trae / CodeBuddy / Codex 兼容 / DSH 探测） | 已实现 |
 | Workflow | `workflow list\|info\|run`（登记、外部调用、单次 Execute 授权） | 已实现 |
 | 治理 | `governance check\|report` | 已实现 |
-| 待补 | `workflow` 的更多 executor；`rollback` 对 config_merge 的历史快照寻址 | 待实现 |
+| 待补 | `workflow` 的更多 executor；`rollback` 对 config_merge 的历史快照寻址；DSH 资产落点接入 | 待实现 |
+
+## 支持的 Agent 平台（Adapter）
+
+目标环境以国内平台为主，Codex 为兼容适配器，DSH 暂为探测型（probe-only）：
+
+| 平台（`--target`） | 用户级技能目录 | MCP 配置 | 配置形态 | 状态 |
+|---|---|---|---|---|
+| `workbuddy` | `~/.workbuddy/skills/<id>/SKILL.md` | `~/.workbuddy/mcp.json` | JSON `mcpServers` | 本机已核实（用户级） |
+| `trae` | `~/.trae/skills/<id>/SKILL.md` | `%APPDATA%/Trae CN/User/mcp.json`（另有 Trae 通道） | JSON `mcpServers` | 本机已核实（用户级） |
+| `codebuddy` | `~/.codebuddy/skills/<id>/SKILL.md` | `~/.codebuddy/mcp.json` | JSON `mcpServers` | 本机已核实（用户级） |
+| `codex` | `~/.codex/skills/<id>` | `~/.codex/config.toml` | TOML `mcp_servers` | 兼容适配器 |
+| `dsh` | 未发现约定 | 未发现约定 | — | 仅探测（`probe_only=true`，安装返回 `ENV_UNAVAILABLE`） |
+
+- 解析顺序：`--target` 显式 → `defaults.agent` 配置 → 按 `workbuddy > trae > codebuddy > codex > dsh` 自动探测第一个已探测且非 probe-only 的平台；探测不到返回 `ENV_UNAVAILABLE`（退出码 7），不猜路径。
+- 路径与配置形态集中在 `internal/adapters/agent/specs.go`；项目级目录为约定（待实测）。
+- 测试注入：`AGENTHUB_<PLATFORM>_SKILLS_OVERRIDE` / `_CONFIG_OVERRIDE` / `_HOME_OVERRIDE`（`AGENTHUB_CODEX_SKILLS_OVERRIDE` 保持兼容）。
 
 ## 设计契约（已冻结）
 
@@ -51,6 +67,7 @@ agenthub doctor
 - **Manifest 契约**：`internal/domain/manifest`（03，`kind: asset`、发现规则、`content_hash` v1）
 - **前瞻日志**：`internal/infrastructure/journal`（06 §5.1，每步 Append+fsync，幂等键可重放）
 - **同卷提交协议**：`internal/application/install`（06 §5.2，staging 在目标父目录、跨卷拒绝）
+- **多平台 Adapter**：`internal/adapters/agent`（07 §3，注册表 + 平台 Spec；WorkBuddy / Trae / CodeBuddy 一等、Codex 兼容、DSH probe-only）
 
 ## 仓库结构
 
@@ -62,7 +79,7 @@ internal/
   domain/                     枚举字典、Manifest 解析与哈希
   errors/                     错误码表与退出码映射
   application/                project / source / asset / install / governance 服务
-  adapters/agent/codex/       Codex Adapter（探测契约、目标路径解析）
+  adapters/agent/             多平台 Adapter 注册表 + 平台 Spec（workbuddy/trae/codebuddy/codex/dsh）
   infrastructure/             database / journal / pathnorm / urlscrub
 scripts/check-go-mod.sh       Go 版本与模块门禁（本地与 CI 共用）
 .github/workflows/ci.yml      CI：ubuntu 门禁 + ubuntu/windows 双平台测试
@@ -89,7 +106,7 @@ Go 版本策略：`go.mod` 的 `go` 指令是可构建的最低版本；升级�
 
 测试覆盖：错误码退出码契约、枚举与状态迁移、路径规范化、URL scrub、Manifest 校验与哈希、迁移（含部分唯一索引/外键/不可变版本约束）、
 init 幂等与隔离、project 全流程、source 本地仓库同步、资产索引与跨源冲突、安装 dry-run/安装/重复安装冲突、
-修改文件卸载保护（退出码 8）、trust 阻断（退出码 8）、不可变版本违规（退出码 5）、DB 删除后重建与边车保留、`--yes` 不可越权；asset update（dry-run/变更 diff/增删文件/漂移保护）、operation list/info（journal 重放）/recover（判定表与崩溃模拟）；workflow 登记与外部调用（dry-run、未授权 EXECUTE_AUTH_REQUIRED、授权 digest 绑定、执行结果与失败记录；PATH 上的脚本垫片 executor：Windows `.cmd` / POSIX 脚本）；MCP 配置合并（TOML 合并保留用户字段、env 引用不展开、修改保护 exit 8、overwritten 卸载还原）；autocrlf 换行契约（同一提交 CRLF/LF 两种 checkout 的 content_hash 必不同、eol_policy 记录、CRLF 字节原样安装且卸载不误报漂移）。
+修改文件卸载保护（退出码 8）、trust 阻断（退出码 8）、不可变版本违规（退出码 5）、DB 删除后重建与边车保留、`--yes` 不可越权；asset update（dry-run/变更 diff/增删文件/漂移保护）、operation list/info（journal 重放）/recover（判定表与崩溃模拟）；workflow 登记与外部调用（dry-run、未授权 EXECUTE_AUTH_REQUIRED、授权 digest 绑定、执行结果与失败记录；PATH 上的脚本垫片 executor：Windows `.cmd` / POSIX 脚本）；MCP 配置合并（TOML 合并保留用户字段、env 引用不展开、修改保护 exit 8、overwritten 卸载还原）；autocrlf 换行契约（同一提交 CRLF/LF 两种 checkout 的 content_hash 必不同、eol_policy 记录、CRLF 字节原样安装且卸载不误报漂移）；多平台 Adapter（注册表与 Spec、HOME layout 探测、WorkBuddy/Trae/CodeBuddy 文件安装与卸载、JSON `mcpServers` 合并与漂移保护、DSH probe-only 拒绝安装、自动探测回落与未知 target 报错）。
 
 ## 许可
 

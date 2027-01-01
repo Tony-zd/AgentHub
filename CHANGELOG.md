@@ -24,3 +24,8 @@
 - 测试（Windows cmd / 跨平台）：workflow 外部命令测试按平台取解释器（Windows `cmd /c`，POSIX `sh -c`）；新增 PATH 垫片 executor 测试（Windows `.cmd`、POSIX 可执行脚本）覆盖 npm 全局安装 CLI 的真实形态与退出码传递
 - 测试（git autocrlf）：新增 `autocrlf_test.go`（同一提交在 `core.autocrlf=true/false` 下 content_hash 必须不同、`eol_policy` 记录、CRLF 字节原样安装、卸载不误报漂移、再同步幂等）与 `effectiveEOLPolicy` 单测（unset/true/false/input）
 - CI：`test` 作业改为 ubuntu + windows 矩阵，显式固定 `core.autocrlf` 为 `false` / `true` 并打印生效值；双平台跑全量测试
+- 多平台 Adapter 骨架（v0.2.1 方向修订）：删除 Codex 专属包，新增 `internal/adapters/agent` 注册表 + 声明式平台 Spec（`workbuddy` / `trae` / `codebuddy` / `codex` / `dsh`）；目标解析顺序 `--target` → `defaults.agent` → 自动探测（`workbuddy > trae > codebuddy > codex > dsh`），探测不到返回 `ENV_UNAVAILABLE` 且不猜路径；`env list|inspect|doctor` 输出全平台（含 `probe_only`/`capabilities`/`config_format`/`config_section`）；测试注入 `AGENTHUB_<PLATFORM>_SKILLS_OVERRIDE`/`_CONFIG_OVERRIDE`/`_HOME_OVERRIDE`（`AGENTHUB_CODEX_SKILLS_OVERRIDE` 兼容）
+- DSH（DeepSeek Harness）以 probe-only 接入：本机 `~/.dsh` 只发现 cordis 插件层、模型配置与 `community_market`，未发现文件式 skill/MCP 约定；`env list` 标记 `probe_only=true`，安装/配置写入返回 `ENV_UNAVAILABLE`
+- `config_merge` 泛化：按 Adapter 声明的 `format(toml|json)` + `section(mcp_servers|mcpServers)` 读写；JSON 解析用 `UseNumber` 保留数字与其它字段，保留其它 Server 与 `fromGalleryId` 等自定义字段；备份扩展名随格式（`.agenthub-backups/<opID>.toml|.json`）；卸载/更新按安装记录 `target_agent` 还原形态（兼容历史 Codex 记录）；`asset install --target` 默认值由 `codex` 改为空（自动探测），`defaults.agent` 默认空
+- 修复：测试助手 `runCLI` 在 Windows 匿名管道约 4KB 缓冲下，命令输出较大 JSON（如新增 capabilities 后的 `env list`）会写端阻塞死锁；改为执行期间并发读管道
+- 测试：`internal/adapters/agent` 单测（注册表顺序、能力声明、HOME 布局探测、`%APPDATA%` 候选解析、probe-only 拒绝、Codex override 兼容）；`internal/cli/agents_test.go`（env list/inspect、未知平台、WorkBuddy/Trae/CodeBuddy 安装卸载、JSON `mcpServers` 合并与漂移保护、DSH 拒绝安装、自动探测 target）

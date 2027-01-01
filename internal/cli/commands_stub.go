@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"strings"
+
 	"github.com/spf13/cobra"
 
+	"agenthub.dev/agenthub/internal/adapters/agent"
 	"agenthub.dev/agenthub/internal/application/governance"
 	"agenthub.dev/agenthub/internal/application/install"
 	"agenthub.dev/agenthub/internal/errors"
@@ -232,7 +235,11 @@ func newEnvCmd(app *App) *cobra.Command {
 				return app.Printer.PrintJSON(NewEnvelope("env.list", views))
 			}
 			for _, v := range views {
-				app.Printer.Text("%v detected=%v version=%v", v["agent"], v["detected"], v["version"])
+				probe := ""
+				if v["probe_only"] == true {
+					probe = " [probe-only]"
+				}
+				app.Printer.Text("%-10v detected=%-5v version=%v%s", v["agent"], v["detected"], v["version"], probe)
 			}
 			return nil
 		},
@@ -242,24 +249,24 @@ func newEnvCmd(app *App) *cobra.Command {
 		Short: "Inspect an agent environment",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if args[0] != "codex" {
-				return errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "agent", "value": args[0]}, "unsupported agent %q (MVP: codex)", args[0])
+			a := agent.Get(args[0])
+			if a == nil {
+				return errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "agent", "value": args[0]},
+					"unknown agent %q (supported: %s)", args[0], strings.Join(agent.IDs(), ", "))
 			}
-			views, err := envView()
-			if err != nil {
-				return err
-			}
+			p, derr := a.Detect()
+			view := envMap(a, p, derr)
 			if app.Printer.JSON {
-				return app.Printer.PrintJSON(NewEnvelope("env.inspect", views))
+				return app.Printer.PrintJSON(NewEnvelope("env.inspect", view))
 			}
-			for _, v := range views {
-				app.Printer.Text("agent: %v detected=%v", v["agent"], v["detected"])
-				app.Printer.Text("  version: %v", v["version"])
-				app.Printer.Text("  global_skills: %v", v["global_skills"])
-				app.Printer.Text("  checked_paths: %v", v["checked_paths"])
-				if e, _ := v["error"].(string); e != "" {
-					app.Printer.Text("  error: %s", e)
-				}
+			app.Printer.Text("agent: %v (%v) detected=%v probe_only=%v", a.ID(), a.DisplayName(), p.Detected, p.ProbeOnly)
+			app.Printer.Text("  version: %v", p.Version)
+			app.Printer.Text("  global_skills: %v", p.GlobalSkills)
+			app.Printer.Text("  config_path: %v (format=%v section=%v)", p.ConfigPath, p.ConfigFormat, p.ConfigSection)
+			app.Printer.Text("  capabilities: %v", a.Capabilities())
+			app.Printer.Text("  checked_paths: %v", p.CheckedPaths)
+			if e, _ := view["error"].(string); e != "" {
+				app.Printer.Text("  error: %s", e)
 			}
 			return nil
 		},
@@ -276,7 +283,7 @@ func newEnvCmd(app *App) *cobra.Command {
 				return app.Printer.PrintJSON(NewEnvelope("env.doctor", views))
 			}
 			for _, v := range views {
-				app.Printer.Text("agent %v detected=%v error=%v", v["agent"], v["detected"], v["error"])
+				app.Printer.Text("agent %v detected=%v probe_only=%v error=%v", v["agent"], v["detected"], v["probe_only"], v["error"])
 			}
 			return nil
 		},

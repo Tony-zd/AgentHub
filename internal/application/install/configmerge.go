@@ -11,6 +11,7 @@
 package install
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"agenthub.dev/agenthub/internal/adapters/agent"
 	"agenthub.dev/agenthub/internal/domain"
 	"agenthub.dev/agenthub/internal/domain/manifest"
 	"agenthub.dev/agenthub/internal/errors"
@@ -29,19 +31,50 @@ import (
 	"agenthub.dev/agenthub/internal/infrastructure/pathnorm"
 )
 
-// mcpServersKey 是 Agent 配置中的 MCP Server 表名（Codex：mcp_servers）。
-const mcpServersKey = "mcp_servers"
+// MCPConfigSpec 描述目标平台的 MCP 配置文件形态（由 Adapter 声明，07 §5）。
+//   - Codex：format=toml, section=mcp_servers
+//   - WorkBuddy / Trae / CodeBuddy：format=json, section=mcpServers
+type MCPConfigSpec struct {
+	Format  string // "toml" | "json"
+	Section string // MCP Server 顶层表名
+}
+
+// normalized 补齐历史记录的默认形态（v0.1 只支持 Codex TOML）。
+func (c MCPConfigSpec) normalized() MCPConfigSpec {
+	if c.Format == "" {
+		c.Format = "toml"
+	}
+	if c.Section == "" {
+		c.Section = "mcp_servers"
+	}
+	return c
+}
+
+func (c MCPConfigSpec) ext() string {
+	if c.Format == "json" {
+		return ".json"
+	}
+	return ".toml"
+}
+
+// specForAgent 按安装记录的 target_agent 还原配置形态（历史记录缺省按 Codex 处理）。
+func specForAgent(targetAgent string) MCPConfigSpec {
+	f, s := agent.MCPSpecOf(targetAgent)
+	return MCPConfigSpec{Format: f, Section: s}.normalized()
+}
 
 // ConfigInstallOptions 是 config_merge 安装入参。
 type ConfigInstallOptions struct {
-	SourceID    string
-	AssetID     string
-	Version     string
-	TargetAgent string
-	Scope       string
-	ProjectID   string
-	ConfigPath  string // Adapter 返回的 Agent 配置文件路径
-	DryRun      bool
+	SourceID      string
+	AssetID       string
+	Version       string
+	TargetAgent   string
+	Scope         string
+	ProjectID     string
+	ConfigPath    string // Adapter 返回的 Agent 配置文件路径
+	ConfigFormat  string // Adapter 声明的配置格式：toml | json
+	ConfigSection string // Adapter 声明的 MCP Server 表名
+	DryRun        bool
 }
 
 // ConfigResult 是 config_merge 安装/更新/卸载的结果。
@@ -52,6 +85,8 @@ type ConfigResult struct {
 	Server         string `json:"server"`
 	ConfigPath     string `json:"config_path"`
 	Placement      string `json:"placement"`
+	Format         string `json:"format,omitempty"`
+	Section        string `json:"section,omitempty"`
 	WriteMode      string `json:"write_mode,omitempty"`
 	EntryHash      string `json:"entry_hash,omitempty"`
 	State          string `json:"state,omitempty"`
@@ -67,6 +102,10 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 	if opt.TargetAgent == "" {
 		opt.TargetAgent = s.Cfg.Defaults.Agent
 	}
+	if opt.TargetAgent == "" {
+		return nil, errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "target", "value": ""})
+	}
+	mcpSpec := MCPConfigSpec{Format: opt.ConfigFormat, Section: opt.ConfigSection}.normalized()
 	// 1) 解析版本（与 file_tree 安装使用同一版本解析规则）
 	_, version, revision, _, contentHash, err := s.resolveVersion(Options{SourceID: opt.SourceID, AssetID: opt.AssetID, Version: opt.Version})
 	if err != nil {
@@ -82,13 +121,13 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 	if err != nil {
 		return nil, errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "config-path", "value": opt.ConfigPath})
 	}
-	// 4) 读现有配置（不存在视为空文档）
-	doc, existedFile, err := readTOMLDoc(cfgPath)
+	// 4) 读现有配置（不存在视为空文档；格式由 Adapter 声明）
+	doc, existedFile, err := readConfigDoc(cfgPath, mcpSpec.Format)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeConfigInvalid, map[string]any{"path": cfgPath, "reason": err.Error()}, "parse agent config: %v", err)
 	}
 	// 5) 记录原条目（用于 write_mode 判定与漂移基线）
-	oldEntry, existedEntry := getMCPServer(doc, entry.Server)
+	oldEntry, existedEntry := getMCPServer(doc, mcpSpec.Section, entry.Server)
 	writeMode := string(domain.WriteCreated)
 	oldManagedHash := ""
 	if existedEntry {
@@ -96,13 +135,14 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 		oldManagedHash = hashManagedValue(oldEntry)
 	}
 
-	// 6) 合并（托管值以规范化形态参与哈希，与 TOML 回读结果对齐）
-	newDoc := mergeMCPServer(copyDoc(doc), entry)
+	// 6) 合并（托管值以规范化形态参与哈希，与回读结果对齐）
+	newDoc := mergeMCPServer(copyDoc(doc), mcpSpec.Section, entry)
 	newManagedHash := hashManagedValue(managedFromSpec(entry))
 	res := &ConfigResult{
 		AssetID: opt.AssetID, Server: entry.Server, ConfigPath: cfgPath,
-		Placement: string(domain.PlacementConfigMerge), WriteMode: writeMode,
-		EntryHash: newManagedHash, DryRun: opt.DryRun, ToVersion: version,
+		Placement: string(domain.PlacementConfigMerge),
+		Format:    mcpSpec.Format, Section: mcpSpec.Section,
+		WriteMode: writeMode, EntryHash: newManagedHash, DryRun: opt.DryRun, ToVersion: version,
 	}
 	res.Changed = !existedEntry || oldManagedHash != newManagedHash
 
@@ -128,6 +168,7 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 		"asset_id": opt.AssetID, "source_id": opt.SourceID, "version": version, "revision": revision,
 		"server": entry.Server, "config_path": cfgPath, "write_mode": writeMode,
 		"entry_hash": newManagedHash, "placement": string(domain.PlacementConfigMerge),
+		"config_format": mcpSpec.Format, "config_section": mcpSpec.Section,
 	}
 	if _, err := s.DB.Exec(`INSERT INTO operations (id, workspace_id, operation_type, status, started_at, input_snapshot, journal_path)
 		VALUES (?,?,?,?,?,?,?)`, opID, ws, string(domain.OpTypeConfigWrite), string(domain.OpPlanned), now, mustJSON(planSnap), j.Path()); err != nil {
@@ -138,8 +179,8 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 	}
 	res.State = string(domain.OpPlanned)
 
-	// 备份（同卷：配置目录下的 .agenthub-backups/<opID>）
-	bakPath := filepath.Join(filepath.Dir(cfgPath), ".agenthub-backups", opID+".toml")
+	// 备份（同卷：配置目录下的 .agenthub-backups/<opID>.<ext>）
+	bakPath := filepath.Join(filepath.Dir(cfgPath), ".agenthub-backups", opID+mcpSpec.ext())
 	if existedFile {
 		if b, rerr := os.ReadFile(cfgPath); rerr == nil {
 			_ = os.MkdirAll(filepath.Dir(bakPath), 0o755)
@@ -153,13 +194,13 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 	res.State = string(domain.OpBackedUp)
 
 	// 写入（同卷临时文件 + rename）
-	if err := writeTOMLAtomic(cfgPath, newDoc); err != nil {
+	if err := writeConfigAtomic(cfgPath, mcpSpec.Format, newDoc); err != nil {
 		s.setOpStatus(opID, domain.OpFailed)
 		s.finishOp(opID, domain.OpFailed, err.Error())
 		return res, errors.Wrap(errors.CodeInstallFailed, map[string]any{"operation_id": opID, "step": "apply"}, err)
 	}
 	// Post-validate：回读校验我方托管键
-	if h, verr := readManagedHash(cfgPath, entry.Server); verr != nil || h != newManagedHash {
+	if h, verr := readManagedHash(cfgPath, mcpSpec, entry.Server); verr != nil || h != newManagedHash {
 		// 回滚：恢复备份
 		if existedFile {
 			if b, rerr := os.ReadFile(bakPath); rerr == nil {
@@ -200,12 +241,12 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 	cf, _ := pathnorm.Casefold(cfgPath)
 	var bakRef any
 	if existedFile {
-		bakRef = ".agenthub-backups/" + opID + ".toml"
+		bakRef = ".agenthub-backups/" + opID + mcpSpec.ext()
 	}
 	if _, err := tx.Exec(`INSERT INTO installation_files
 		(installation_id, workspace_id, relative_path, target_path, norm_target_path, installed_sha256, observed_sha256, write_mode, backup_ref, file_type, ownership_status, last_verified_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		instID, ws, mcpServersKey+"."+entry.Server, cfgPath, cf, newManagedHash, newManagedHash, writeMode, bakRef, "config_entry", string(domain.OwnManagedClean), now); err != nil {
+		instID, ws, mcpSpec.Section+"."+entry.Server, cfgPath, cf, newManagedHash, newManagedHash, writeMode, bakRef, "config_entry", string(domain.OwnManagedClean), now); err != nil {
 		s.failConfigOp(opID, j, "commit", err)
 		return res, errors.Wrap(errors.CodeInstallFailed, map[string]any{"operation_id": opID, "step": "commit"}, err)
 	}
@@ -219,7 +260,8 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 		"revision": revision, "revision_kind": string(domain.RevGitCommit),
 		"scope": firstNonEmpty(opt.Scope, string(domain.ScopeGlobal)), "placement": string(domain.PlacementConfigMerge),
 		"target_agent": opt.TargetAgent, "server": entry.Server,
-		"files": []map[string]any{{"rel_path": mcpServersKey + "." + entry.Server, "target_path": cfgPath, "write_mode": writeMode}},
+		"config_format": mcpSpec.Format, "config_section": mcpSpec.Section,
+		"files": []map[string]any{{"rel_path": mcpSpec.Section + "." + entry.Server, "target_path": cfgPath, "write_mode": writeMode}},
 	}
 	_ = writeSidecar(filepath.Dir(cfgPath), sidecar)
 	mirrorDir := filepath.Join(s.Cfg.ResolvedPaths().Backups, "installations")
@@ -265,11 +307,11 @@ func (s *Service) readMCPEntry(sourceID, assetID string) (*manifest.MCPConfig, e
 }
 
 // ---------------------------------------------------------------------------
-// TOML 合并辅助
+// 配置文档合并辅助（TOML / JSON 双格式）
 // ---------------------------------------------------------------------------
 
-// readTOMLDoc 读取配置文件为 map；文件不存在返回空文档。
-func readTOMLDoc(path string) (map[string]any, bool, error) {
+// readConfigDoc 读取配置文件为 map；文件不存在返回空文档。
+func readConfigDoc(path, format string) (map[string]any, bool, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -281,15 +323,37 @@ func readTOMLDoc(path string) (map[string]any, bool, error) {
 	if len(strings.TrimSpace(string(b))) == 0 {
 		return doc, true, nil
 	}
-	if err := toml.Unmarshal(b, &doc); err != nil {
-		return nil, true, err
+	switch format {
+	case "json":
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.UseNumber()
+		if err := dec.Decode(&doc); err != nil {
+			return nil, true, err
+		}
+		if doc == nil {
+			doc = map[string]any{}
+		}
+	default:
+		if err := toml.Unmarshal(b, &doc); err != nil {
+			return nil, true, err
+		}
 	}
 	return doc, true, nil
 }
 
-// writeTOMLAtomic 以同卷临时文件 + rename 原子写入配置文件。
-func writeTOMLAtomic(path string, doc map[string]any) error {
-	out, err := toml.Marshal(doc)
+// writeConfigAtomic 以同卷临时文件 + rename 原子写入配置（格式由 spec 决定）。
+func writeConfigAtomic(path, format string, doc map[string]any) error {
+	var out []byte
+	var err error
+	switch format {
+	case "json":
+		out, err = json.MarshalIndent(doc, "", "  ")
+		if err == nil {
+			out = append(out, '\n')
+		}
+	default:
+		out, err = toml.Marshal(doc)
+	}
 	if err != nil {
 		return err
 	}
@@ -308,9 +372,9 @@ func writeTOMLAtomic(path string, doc map[string]any) error {
 	return nil
 }
 
-// getMCPServer 取 mcp_servers.<server> 条目（存在返回 map 与 true）。
-func getMCPServer(doc map[string]any, server string) (map[string]any, bool) {
-	ms, ok := doc[mcpServersKey].(map[string]any)
+// getMCPServer 取 <section>.<server> 条目（存在返回 map 与 true）。
+func getMCPServer(doc map[string]any, section, server string) (map[string]any, bool) {
+	ms, ok := doc[section].(map[string]any)
 	if !ok {
 		return nil, false
 	}
@@ -321,13 +385,13 @@ func getMCPServer(doc map[string]any, server string) (map[string]any, bool) {
 	return entry, true
 }
 
-// mergeMCPServer 把托管键写入 doc 的 mcp_servers.<server>，保留用户自定义字段。
+// mergeMCPServer 把托管键写入 doc 的 <section>.<server>，保留用户自定义字段。
 // 只覆盖 command / args / env 三个托管键；其它键原样保留。
-func mergeMCPServer(doc map[string]any, spec *manifest.MCPConfig) map[string]any {
-	ms, ok := doc[mcpServersKey].(map[string]any)
+func mergeMCPServer(doc map[string]any, section string, spec *manifest.MCPConfig) map[string]any {
+	ms, ok := doc[section].(map[string]any)
 	if !ok {
 		ms = map[string]any{}
-		doc[mcpServersKey] = ms
+		doc[section] = ms
 	}
 	entry, _ := ms[spec.Server].(map[string]any)
 	if entry == nil {
@@ -356,7 +420,7 @@ func mergeMCPServer(doc map[string]any, spec *manifest.MCPConfig) map[string]any
 	return doc
 }
 
-// managedFromSpec 返回托管的规范化值（与 merge 后 TOML 回读的形态一致）。
+// managedFromSpec 返回托管的规范化值（与合并后回读形态一致）。
 func managedFromSpec(spec *manifest.MCPConfig) map[string]any {
 	m := map[string]any{"command": spec.Command}
 	if len(spec.Args) > 0 {
@@ -390,19 +454,19 @@ func hashManagedValue(entry map[string]any) string {
 }
 
 // readManagedHash 从配置文件读回 server 条目的托管键哈希。
-func readManagedHash(path, server string) (string, error) {
-	doc, _, err := readTOMLDoc(path)
+func readManagedHash(path string, spec MCPConfigSpec, server string) (string, error) {
+	doc, _, err := readConfigDoc(path, spec.Format)
 	if err != nil {
 		return "", err
 	}
-	entry, ok := getMCPServer(doc, server)
+	entry, ok := getMCPServer(doc, spec.Section, server)
 	if !ok {
 		return "", fmt.Errorf("mcp server %q not found in config", server)
 	}
 	return hashManagedValue(entry), nil
 }
 
-// copyDoc 浅拷贝顶层 map（够用：合并只改 mcp_servers 子表）。
+// copyDoc 浅拷贝顶层 map（够用：合并只改 MCP Server 子表）。
 func copyDoc(doc map[string]any) map[string]any {
 	out := make(map[string]any, len(doc))
 	for k, v := range doc {
@@ -413,9 +477,9 @@ func copyDoc(doc map[string]any) map[string]any {
 
 // UninstallConfig 从配置文件中移除托管条目（只删 AgentHub 管理且值未修改者）。
 func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, error) {
-	var instID, cfgPath string
-	err := s.DB.QueryRow(`SELECT id, target_path FROM installations WHERE asset_id=? AND workspace_id=? AND placement=? AND status='installed'
-		ORDER BY installed_at DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID, string(domain.PlacementConfigMerge)).Scan(&instID, &cfgPath)
+	var instID, cfgPath, targetAgent string
+	err := s.DB.QueryRow(`SELECT id, target_agent, target_path FROM installations WHERE asset_id=? AND workspace_id=? AND placement=? AND status='installed'
+		ORDER BY installed_at DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID, string(domain.PlacementConfigMerge)).Scan(&instID, &targetAgent, &cfgPath)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "no installed config_merge installation for asset %q", assetID)
 	}
@@ -424,15 +488,17 @@ func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, 
 		FROM installation_files WHERE installation_id=?`, instID).Scan(&relPath, &installedHash, &writeMode, &backupRef); err != nil {
 		return nil, err
 	}
-	server := strings.TrimPrefix(relPath, mcpServersKey+".")
+	mcpSpec := specForAgent(targetAgent)
+	server := strings.TrimPrefix(relPath, mcpSpec.Section+".")
 	res := &ConfigResult{AssetID: assetID, Server: server, ConfigPath: cfgPath,
-		Placement: string(domain.PlacementConfigMerge), InstallationID: instID}
+		Placement: string(domain.PlacementConfigMerge), InstallationID: instID,
+		Format: mcpSpec.Format, Section: mcpSpec.Section}
 
-	doc, _, err := readTOMLDoc(cfgPath)
+	doc, _, err := readConfigDoc(cfgPath, mcpSpec.Format)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeConfigInvalid, map[string]any{"path": cfgPath, "reason": err.Error()}, "parse agent config: %v", err)
 	}
-	entry, ok := getMCPServer(doc, server)
+	entry, ok := getMCPServer(doc, mcpSpec.Section, server)
 	if !ok {
 		// 条目已不存在：记录 missing，不报成功删除
 		s.markInstallationFileStatus(instID, domain.OwnMissing)
@@ -448,11 +514,11 @@ func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, 
 	}
 	// 卸载语义：write_mode=overwritten 且备份可用 → 还原用户原条目（保留其原值）；
 	// 否则只删除托管键（command/args/env），保留条目中的用户自定义字段。
-	ms, _ := doc[mcpServersKey].(map[string]any)
+	ms, _ := doc[mcpSpec.Section].(map[string]any)
 	restored := false
 	if writeMode == string(domain.WriteOverwritten) && backupRef != "" {
-		if prevDoc, _, perr := readTOMLDoc(filepath.Join(filepath.Dir(cfgPath), filepath.FromSlash(backupRef))); perr == nil {
-			if prevEntry, ok := getMCPServer(prevDoc, server); ok {
+		if prevDoc, _, perr := readConfigDoc(filepath.Join(filepath.Dir(cfgPath), filepath.FromSlash(backupRef)), mcpSpec.Format); perr == nil {
+			if prevEntry, ok := getMCPServer(prevDoc, mcpSpec.Section, server); ok {
 				// 保留当前条目中用户后来添加的自定义字段（非托管键）
 				merged := map[string]any{}
 				for k, v := range prevEntry {
@@ -485,7 +551,7 @@ func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, 
 			ms[server] = rest
 		}
 		if len(ms) == 0 {
-			delete(doc, mcpServersKey)
+			delete(doc, mcpSpec.Section)
 		}
 	}
 	// 操作记录（config_write + uninstall 语义）
@@ -501,7 +567,7 @@ func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, 
 		_ = j.Append(journal.Entry{Step: "plan", StateAfter: string(domain.OpPlanned), Payload: map[string]any{"action": "uninstall", "server": server}})
 		_ = j.Append(journal.Entry{Step: "apply", StateAfter: string(domain.OpApplied), Payload: map[string]any{"config_path": cfgPath}})
 	}
-	if err := writeTOMLAtomic(cfgPath, doc); err != nil {
+	if err := writeConfigAtomic(cfgPath, mcpSpec.Format, doc); err != nil {
 		if j != nil {
 			_ = j.Append(journal.Entry{Step: "failed", StateAfter: string(domain.OpFailed), Payload: map[string]any{"error": err.Error()}})
 		}
@@ -525,10 +591,10 @@ func (s *Service) markInstallationFileStatus(instID string, st domain.OwnershipS
 
 // UpdateConfig 更新 config_merge 安装到新版本（漂移检查 + 重新合并）。
 func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dryRun bool) (*ConfigResult, error) {
-	var instID, cfgPath, fromVersion, sourceID string
-	err := s.DB.QueryRow(`SELECT id, source_id, version, target_path FROM installations
+	var instID, cfgPath, fromVersion, sourceID, targetAgent string
+	err := s.DB.QueryRow(`SELECT id, source_id, version, target_agent, target_path FROM installations
 		WHERE asset_id=? AND workspace_id=? AND placement=? AND status='installed'
-		ORDER BY installed_at DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID, string(domain.PlacementConfigMerge)).Scan(&instID, &sourceID, &fromVersion, &cfgPath)
+		ORDER BY installed_at DESC LIMIT 1`, assetID, s.Cfg.Workspace.ID, string(domain.PlacementConfigMerge)).Scan(&instID, &sourceID, &fromVersion, &targetAgent, &cfgPath)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "no installed config_merge installation for asset %q", assetID)
 	}
@@ -536,13 +602,14 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 	if err := s.DB.QueryRow(`SELECT relative_path, installed_sha256 FROM installation_files WHERE installation_id=?`, instID).Scan(&relPath, &installedHash); err != nil {
 		return nil, err
 	}
-	server := strings.TrimPrefix(relPath, mcpServersKey+".")
+	mcpSpec := specForAgent(targetAgent)
+	server := strings.TrimPrefix(relPath, mcpSpec.Section+".")
 	// 读当前条目并做漂移检查
-	doc, _, err := readTOMLDoc(cfgPath)
+	doc, _, err := readConfigDoc(cfgPath, mcpSpec.Format)
 	if err != nil {
 		return nil, errors.Newf(errors.CodeConfigInvalid, map[string]any{"path": cfgPath, "reason": err.Error()}, "parse agent config: %v", err)
 	}
-	entry, ok := getMCPServer(doc, server)
+	entry, ok := getMCPServer(doc, mcpSpec.Section, server)
 	if !ok {
 		return nil, errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "id", "value": assetID}, "managed mcp server %q missing from config", server)
 	}
@@ -561,6 +628,7 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 	newHash := hashManagedValue(managedFromSpec(spec))
 	res := &ConfigResult{AssetID: assetID, Server: spec.Server, ConfigPath: cfgPath,
 		Placement: string(domain.PlacementConfigMerge), InstallationID: instID,
+		Format: mcpSpec.Format, Section: mcpSpec.Section,
 		FromVersion: fromVersion, ToVersion: newVer, EntryHash: newHash, DryRun: dryRun,
 		WriteMode: "overwritten", Changed: newHash != hashManagedValue(entry)}
 	if newVer == fromVersion && newRev == "" {
@@ -574,7 +642,7 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 		return nil, err
 	}
 	// 合并并原子写
-	newDoc := mergeMCPServer(copyDoc(doc), spec)
+	newDoc := mergeMCPServer(copyDoc(doc), mcpSpec.Section, spec)
 	opID := newOperationID(string(domain.OpTypeConfigWrite))
 	res.OperationID = opID
 	j, jerr := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
@@ -587,7 +655,7 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 		_ = j.Append(journal.Entry{Step: "plan", StateAfter: string(domain.OpPlanned), Payload: map[string]any{"from": fromVersion, "to": newVer}})
 		_ = j.Append(journal.Entry{Step: "apply", StateAfter: string(domain.OpApplied), Payload: map[string]any{"config_path": cfgPath}})
 	}
-	if err := writeTOMLAtomic(cfgPath, newDoc); err != nil {
+	if err := writeConfigAtomic(cfgPath, mcpSpec.Format, newDoc); err != nil {
 		s.setOpStatus(opID, domain.OpFailed)
 		return res, errors.Wrap(errors.CodeInstallFailed, map[string]any{"operation_id": opID, "step": "apply"}, err)
 	}

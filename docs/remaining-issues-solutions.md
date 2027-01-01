@@ -469,3 +469,23 @@ type ConfigFileRule struct {
 6. **可选批次 6（进阶）**：DSH MCP bundle placement（P4 阶段 2）、JSONC AST 保注释局部写（`hujson`）、CAS 内容寻址回滚（P1 方案 B）。
 
 每个批次完成的统一门禁：`go test ./... -count=1` 全绿、`bash scripts/check-go-mod.sh` 通过、推送 `gitee` 与 `github` 双端 `main` 并确认 GitHub Actions `CI` 为 `success`（避免再次出现两端 SHA 分叉）。
+
+---
+
+## 9. 实施结果（2027-01-02，批次 1–5 已落地）
+
+| 批次 | 对应问题 | 提交 | 结果 |
+|---|---|---|---|
+| 批次 1 | P3 平台适配修正 + P4 阶段 1（DSH 技能） | `210a65f` | 已完成：`trae-cn` 拆分、CodeBuddy 多候选路径（用户级 `.codebuddy/.mcp.json` 优先；项目级 `.mcp.json` 优先）与 JSONC 词法状态机解析、DSH 技能 `file_tree` 接入（MCP 明确拒绝并提示 bundle）、`mcp_shadowed_<asset>` 治理检查 |
+| 批次 2 | P1 回滚重构 + 边车修复 | `0e23b33` | 已完成：不可变快照清单 `backups/snapshots/<opID>.json`、Git 版本 worktree 物化、复用 Update 引擎、回滚后保持 `installed`、`--confirm` 漂移确认、`RollbackConfig` 保持 active、边车只读属性修复、config_merge 边车按 server 唯一命名 |
+| 批次 3 | P2 跨进程写锁 | `2d01c7f` | 已完成：`internal/infrastructure/lockfile`（Windows `LockFileEx` 高偏移单字节锁 / Unix `flock`）、接入 install/update/uninstall/rollback/config_merge/recover/source sync、锁冲突 `TARGET_FILE_LOCKED`、`write_locks` 治理报告、强杀释放单测 |
+| 批次 4 | P5 备份收口与轮转保护 | `d52f326` | 已完成：`ops/config/db` 分类布局、`backup_protect_globs`、`backup_db_keep`/`backup_pre_restore_keep`、清理写 `audit_events`、`installation info` 快照可回滚标注、`backup_budget_exceeded` 审计 |
+| 批次 5 | P6 设计包与仓库文档 | `cb0b587` | 已完成：设计包另存 `AgentHub-PRD-and-Detailed-Design-v0.2.1`（v0.2.0 基线不变，8 篇文档追加实现同步附录、`document-pack.json` 升 0.2.1）；`README.md`、`CHANGELOG.md`（0.1.1 段）、`docs/manual.md` 同步 |
+
+门禁结果：`bash scripts/check-go-mod.sh` 全项通过；`go test ./... -count=1` 全部包通过（cli 约 202s）；`bin/agenthub.exe` 已重建；Gitee 与 GitHub `main` 已推送同一提交。
+
+### 未在本轮执行（需确认或属可选进阶）
+
+- **P7 外部工具链与归档**（需确认）：Archify `3.3.5 → 3.5.0` 升级（官方规则要求用户明确同意并用备份+哈希校验安装）、Architecture Diagnosis（`archify code-analysis prepare`）、三张 HTML 目视复核、手册与图的 UFG 入库落点（A/B/C 选项待拍板）。
+- **可选批次 6（进阶）**：DSH MCP `bundle` placement（阶段 2）、JSONC AST 保留注释局部写（`hujson`）、CAS 内容寻址回滚（P1 方案 B）。
+- **人工核验项**：Trae「项目级 MCP」开关的 `settings.json` 确切键名（未确认前只告警不代写）；各桌面客户端在新装/更新技能与 MCP 后是否需要重启/重载才识别。

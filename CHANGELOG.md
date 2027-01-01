@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.1 (2027-01-02)
+
+### Added
+- 平台适配修正（官方文档 + 本机核证）：新增 `trae-cn`（国内版 `~/.trae-cn/skills`，与 `trae` 国际版拆分）；CodeBuddy MCP 多候选路径（用户级 `.codebuddy/.mcp.json` 优先、项目级根 `.mcp.json` 优先，规则同客户端“只读第一个存在的文件”）；JSONC 词法状态机解析（注释/尾随逗号/BOM，字符串内 `https://` 不受影响）与 `writeConfigAtomic` 改用 `os.CreateTemp` 避免临时名撞车；Trae 项目级 MCP 手动开关、CodeBuddy 项目级 MCP 首次审批在安装结果中给出 warnings
+- DSH 技能文件式接入：`~/.dsh/skills`（项目级 `.dsh/skills`）走 `file_tree`，`config_merge` 对其返回 `ENV_UNAVAILABLE` 并提示 Cordis bundle 机制（来源：本机安装包 `@deepseek-ai/dsh-skill-filesystem` 源码，默认 `watch=true` 热监听）
+- governance 新增 `mcp_shadowed_<asset>`（托管条目是否写入客户端实际生效文件；CodeBuddy LOCAL 作用域 `~/.codebuddy.json` 覆盖检测）与 `write_locks`（当前持锁者报告）
+- file_tree 回滚重构：`backups/snapshots/<opID>.json` 不可变安装快照清单（install/update/rollback 每次提交写入）；回滚复用 Update 执行引擎，按目标 Git commit 用临时 worktree 物化完整文件集（恢复被删文件、移除新增文件、同卷 staging、post-validate、更新既有 Installation 保持 `installed` 并重写边车与快照）；`asset rollback` 新增 `--confirm` 漂移确认；`installation info` 输出 `snapshots` 与 `rollback_available` 标注
+- 跨进程写互斥锁（06 §10）：`internal/infrastructure/lockfile`（Windows `LockFileEx` 高偏移单字节锁 / Unix `flock`，进程 kill 后内核自动释放）；接入 install/update/uninstall/rollback/config_merge 读写改写与 recover/source sync；recover 对活跃持锁目标跳过不误补偿；锁冲突返回 `TARGET_FILE_LOCKED`（退出码 6）并带持锁者 pid/op；配置项 `security.lock_timeout_ms`（env `AGENTHUB_LOCK_TIMEOUT_MS` 可覆盖）
+- 备份收口与轮转：`backups/ops/<opID>/`、`backups/config/<opID>.<ext>`、`backups/db/`（迁移备份与 pre-restore 安全副本）；`security.backup_protect_globs`、`backup_db_keep`（默认 5）、`backup_pre_restore_keep`（默认 3）；清理写 `audit_events`（`backup_pruned` / `backup_budget_exceeded`）；兼容旧 `.agenthub-backups/` 与 `backups/<opID>/` 读取
+- config_merge 边车按 server 唯一命名 `.agenthub-mcp-<server>.json`（修复多 server 共用同一配置文件时边车互相覆盖）；卸载时删除对应边车；recover 边车补齐按 placement 识别
+- 测试：CodeBuddy 候选优先级/项目级 JSONC 端到端、trae-cn、DSH 技能安装与 MCP 拒绝、回滚版本差异与漂移确认/未知版本、写锁阻塞/释放与强杀释放、config 备份收口与边车命名、备份轮转覆盖 config/db/保护通配/审计
+
+### Fixed
+- 修复 `writeSidecar` 写 `0o444` 只读文件后再次更新时写边车失败（Windows ACCESS_DENIED 被静默吞掉）的问题
+- 修复 `RollbackConfig` 回滚后把唯一 active Installation 置 `rolled_back` 导致后续 update/uninstall 失效的问题（条目仍在时保持 `installed` 并回退版本与托管哈希）
+- 修复 file_tree 回滚的启发式寻址（`findBackupForVersion` 忽略版本参数、`findLatestBackup` 跨资产串扰、只拷贝备份目录不处理新增/删除文件）
+- 移除旧 `.agenthub-backups/` 在用户配置目录/项目目录的写入（避免敏感配置快照散落或被误提交）
+
 ## 0.1.0 (2027-01-01)
 
 ### Added

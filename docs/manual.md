@@ -21,17 +21,20 @@ AgentHub 是本地运行的 **AI 资产与工作流控制平面**：登记项目
 
 ## 2. 目标平台与适配状态
 
-| `--target` | 用户级技能目录 | MCP 配置文件 | 配置形态 | 状态 |
+| `--target` | 用户级技能目录 | MCP 配置（用户级 / 项目级） | 配置形态 | 状态 |
 |---|---|---|---|---|
-| `workbuddy` | `~/.workbuddy/skills/<id>/SKILL.md` | `~/.workbuddy/mcp.json` | JSON `mcpServers` | 用户级已核实 |
-| `trae` | `~/.trae/skills/<id>/SKILL.md` | `%APPDATA%/Trae CN/User/mcp.json` | JSON `mcpServers` | 用户级已核实（Trae CN 通道） |
-| `codebuddy` | `~/.codebuddy/skills/<id>/SKILL.md` | `~/.codebuddy/mcp.json` | JSON `mcpServers` | 用户级已核实 |
-| `codex` | `~/.codex/skills/<id>` | `~/.codex/config.toml` | TOML `mcp_servers` | 兼容适配器 |
-| `dsh` | 未发现约定 | 未发现约定 | — | **仅探测**（`probe_only=true`，安装返回 `ENV_UNAVAILABLE`） |
+| `workbuddy` | `~/.workbuddy/skills/<id>/SKILL.md` | `~/.workbuddy/mcp.json` / `<项目>/.workbuddy/mcp.json` | JSON `mcpServers` | 官方文档 + 本机已核实 |
+| `trae-cn` | `~/.trae-cn/skills/<id>/SKILL.md` | `%APPDATA%/Trae CN/User/mcp.json` / `<项目>/.trae/mcp.json`（项目级 MCP 默认关闭，需在「设置 > MCP」开启） | JSON `mcpServers` | 官方文档 + 本机已核实（国内版） |
+| `trae` | `~/.trae/skills/<id>/SKILL.md` | `%APPDATA%/Trae/User/mcp.json` / `<项目>/.trae/mcp.json` | JSON `mcpServers` | 官方文档已核实（国际版） |
+| `codebuddy` | `~/.codebuddy/skills/<id>/SKILL.md` | 用户级 `~/.codebuddy/.mcp.json` 优先（次选废弃 `mcp.json`、旧版 `.codebuddy.json`）；项目级 `<项目>/.mcp.json` 优先（次选 `mcp.json`）；**只读第一个存在的文件，不合并**；支持 JSONC（注释/尾随逗号） | JSON `mcpServers` | 官方文档已核实 |
+| `codex` | `~/.codex/skills/<id>` | `~/.codex/config.toml` / `<项目>/.codex/config.toml` | TOML `mcp_servers` | 兼容适配器 |
+| `dsh` | `~/.dsh/skills/<id>/SKILL.md`（项目级 `<项目>/.dsh/skills`；默认热监听，无需重启） | 无文件式 MCP：由 Cordis configuration-only bundle 提供（`@deepseek-ai/dsh-mcp-client`） | — | 技能已核实可用；MCP 安装返回 `ENV_UNAVAILABLE` |
 
-- `--target` 解析顺序：`--target` 显式指定 → `config.yaml` 的 `defaults.agent` → 自动探测第一个「已探测且非 probe-only」的平台，优先级 `workbuddy > trae > codebuddy > codex > dsh`。
-- 项目级目标目录为约定值（`<project>/.workbuddy/skills` 等），**尚未真机验证**；平台是否需要重启才能识别新技能也未验证。
-- 测试/自定义注入环境变量：`AGENTHUB_<PLATFORM>_SKILLS_OVERRIDE`、`AGENTHUB_<PLATFORM>_CONFIG_OVERRIDE`、`AGENTHUB_<PLATFORM>_HOME_OVERRIDE`（`AGENTHUB_CODEX_SKILLS_OVERRIDE` 兼容保留）。
+- `--target` 解析顺序：`--target` 显式指定 → `config.yaml` 的 `defaults.agent` → 自动探测第一个「已探测且非 probe-only」的平台，优先级 `workbuddy > trae-cn > trae > codebuddy > codex > dsh`。
+- 项目级技能目录：`<项目>/.workbuddy/skills`、`<项目>/.trae/skills`、`<项目>/.codebuddy/skills`、`<项目>/.dsh/skills`。
+- **CodeBuddy 项目级 MCP 首次连接需要用户审批**（交互弹窗；非交互模式需 `--settings '{"enabledMcpjsonServers":["<server>"]}'`）。**Trae 项目级 MCP 默认关闭**，需用户在 Trae「设置 > MCP」打开项目级 MCP 开关后 `.trae/mcp.json` 才会生效。安装结果会附带对应 warning。
+- `governance check` 的 `mcp_shadowed_<asset>` 会检查：托管条目是否写在客户端实际读取的生效文件；CodeBuddy 的 LOCAL 作用域（`~/.codebuddy.json` 的 `projects.<path>.mcpServers`）是否覆盖同名 server。
+- 测试/自定义注入环境变量：`AGENTHUB_<PLATFORM>_SKILLS_OVERRIDE`、`AGENTHUB_<PLATFORM>_CONFIG_OVERRIDE`、`AGENTHUB_<PLATFORM>_HOME_OVERRIDE`（平台标识非字母数字转下划线，如 `AGENTHUB_TRAE_CN_...`；`AGENTHUB_CODEX_SKILLS_OVERRIDE` 兼容保留）。
 
 ---
 
@@ -244,7 +247,7 @@ agenthub doctor
 | `agenthub asset install <id> [--source] [--target] [--scope global\|project] [--project <path>] [--version] [--dry-run] [--force-take-ownership] [--target-path <dir>] [--config-path <file>]` | 托管安装（`--target-path` / `--config-path` 为显式覆盖，主要用于测试或自定义位置） |
 | `agenthub asset update <id> [--source] [--version] [--dry-run] [--confirm]` | 更新到指定版本（默认最新）；用户改过文件需 `--confirm` |
 | `agenthub asset uninstall <id> [--confirm]` | 卸载；用户改过的托管文件默认拒绝（退出码 8），`--confirm` 才删除 |
-| `agenthub asset rollback <id> [--to-operation <op>] [--to-version <v>]` | 从历史备份还原；建议使用 `--to-operation`（见限制说明） |
+| `agenthub asset rollback <id> [--to-operation <op>] [--to-version <v>] [--confirm]` | 回滚到指定历史快照（不可变快照清单寻址）；当前托管文件被修改时需 `--confirm` |
 | `agenthub installation list` / `info <id>` | 查看安装记录（`info` 接受 installation id 或 asset id） |
 | `agenthub operation list` / `info <id>` | 操作列表与 journal 重放（step → before/after） |
 | `agenthub operation recover [--dry-run]` | 恢复未完成操作（判定表见第 8 节） |
@@ -344,13 +347,14 @@ backups/agenthub-backup-<ts>.db    # 迁移/恢复备份
 staging/  logs/  workspace/
 ```
 
-MCP 配置合并的备份在配置文件同目录的 `.agenthub-backups/<opID>.toml|.json`。
+MCP 配置合并的备份统一落在工作区 `<backups>/config/<opID>.toml|.json`（不再在用户配置目录或项目目录旁写 `.agenthub-backups/`）；旧位置的存量备份在回滚/卸载时仍兼容读取。
 
 ### 7.4 卸载 / 更新 / 回滚
 
 - **卸载**：只删除该安装记录中、且哈希仍等于 `installed_sha256` 的文件；用户修改过的文件会拒绝并返回 `SECURITY_BLOCKED`（退出码 8），`--confirm` 才继续。`write_mode=overwritten` 的 MCP 条目在卸载时还原用户原条目（备份可用时）。
 - **更新**：先做漂移检查，输出 `changed / added / removed` 差异；同版本同修订直接 `up_to_date`；新文件若命中其它安装占用仍按冲突拒绝；失败会还原旧文件并回退 Installation 状态。
-- **回滚**：`--to-operation <op-id>` 从对应 `backups/<op-id>/` 还原该次操作备份的文件；`--to-version` 通过备份目录启发式匹配，可靠性低于 `--to-operation`。`placement=config_merge` 走配置回滚分支：优先 `--to-operation`（读取该次写入前的 `.agenthub-backups/<op-id>.<ext>` 恢复托管键）；`--to-version <v>` 查找 `from_version=v` 的最近一次更新并用其备份；留空则回到最近一次更新的上一版。回滚只替换 `<section>.<server>` 的 `command` / `args` / `env`，其它 server 与自定义字段保留，Installation 置为 `rolled_back`。
+- **回滚（file_tree）**：每次成功 install / update / rollback 提交后写入不可变快照清单 `<backups>/snapshots/<op-id>.json`（版本、revision、完整文件清单）。回滚寻址：`--to-operation <op>` 回到该操作提交完成后的目标状态；`--to-version <v>` 回到曾安装过的指定版本；留空回到当前状态之前的上一个成功快照。执行时按目标 Git commit 物化完整文件集（恢复被删文件、移除新增文件），复用更新引擎（备份/同卷 staging/写后校验/更新既有 Installation 并保持 `installed`/重写边车与快照）。回滚前做漂移检查：当前托管文件被修改时必须加 `--confirm`，否则 `SECURITY_BLOCKED`（退出码 8）。目标快照不可物化时返回 `ROLLBACK_SNAPSHOT_UNAVAILABLE`（退出码 6）并列出可用快照。`installation info` 的 `snapshots` 字段标注每个快照是否可回滚。
+- **回滚（config_merge）**：`--to-operation <op>` 读取该次写入前的配置备份（`<backups>/config/<op>.<ext>`）恢复托管键；`--to-version <v>` 查找 `from_version=v` 的最近一次更新并用其备份；留空回到最近一次更新的上一版。只替换 `<section>.<server>` 的 `command` / `args` / `env`，其它 server 与自定义字段保留。条目仍在时 Installation 保持 `installed` 并把版本/托管哈希回退到目标版本（回滚后仍可 update / uninstall）；仅当条目被整体移除时才置 `rolled_back`。
 
 ### 7.5 未完成操作恢复（`operation recover`）
 
@@ -370,11 +374,12 @@ MCP 配置合并的备份在配置文件同目录的 `.agenthub-backups/<opID>.t
 - 目标文件与形态由 Adapter 声明（WorkBuddy / Trae / CodeBuddy：JSON + `mcpServers`；Codex：TOML + `mcp_servers`）。
 - 只写 `<section>.<server>` 的托管键 `command` / `args` / `env`；**其它 server、顶层字段、条目内自定义字段原样保留**（如 Trae 的 `fromGalleryId`）。
 - `env` 中的 `${VAR}` 保持原文写入，不展开、不进入日志。
-- 写入前备份到配置目录 `.agenthub-backups/<opID>.<ext>`；同卷临时文件 + rename 原子写。
+- 写入前备份到 `<backups>/config/<opID>.<ext>`；同卷临时文件 + rename 原子写（`os.CreateTemp` 随机名，防并发撞名）；目标配置文件全程持有跨进程写锁。
 - 写入后的漂移基线 = 托管键规范化 JSON 的 sha256；用户修改过条目后更新/卸载需 `--confirm`（退出码 8）。
 - 卸载时：`write_mode=created` 删除托管键，条目无其它键则移除整个 server；`write_mode=overwritten` 且备份可用则还原用户原定义。
 - 写配置记录为 `operation_type=config_write` 的 Operation。
-- **已知限制**：配置解析/回写使用 go-toml v2 / encoding/json，TOML 文件中的注释会在写回后丢失（语义字段保留）。
+- **JSONC 兼容**：JSON 平台（CodeBuddy 等）解析时支持 `//`、`/* */` 注释、尾随逗号与 UTF-8 BOM（词法状态机剥离，字符串内 `https://` 不受影响）；写回为规范 JSON（注释不保留，原文见写入前备份）。TOML（Codex）注释同样在写回后不保留。
+- **边车**：`config_merge` 的边车按 server 唯一命名为配置目录下 `.agenthub-mcp-<server>.json`（避免同一配置文件的多个 server 互相覆盖）；file_tree 仍为 `.agenthub-installation.json`。
 
 ---
 
@@ -420,7 +425,7 @@ agenthub governance check --output json
 | 4 | 来源同步或解析错误（含 `URL_CONTAINS_CREDENTIALS`） |
 | 5 | 资产冲突或依赖错误（含 `ASSET_VERSION_IMMUTABLE_VIOLATION`、`TARGET_PATH_OWNED_BY_OTHER_INSTALLATION`） |
 | 6 | 安装 / 回滚错误（含 `CROSS_VOLUME_UNSUPPORTED`、`TARGET_FILE_LOCKED`） |
-| 7 | 环境不满足（`ENV_UNAVAILABLE`，含 DSH 等 probe-only 平台） |
+| 7 | 环境不满足（`ENV_UNAVAILABLE`：平台未探测到；DSH 的 MCP 尚不支持；workflow executor 不在 PATH） |
 | 8 | 安全策略阻止（`SECURITY_BLOCKED`、`EXECUTE_AUTH_REQUIRED`、`PATH_ESCAPE_DETECTED`） |
 | 9 | 需要恢复 / 人工处理（`RECOVERY_REQUIRED`、`RECOVERY_MANUAL_REQUIRED`） |
 
@@ -428,14 +433,15 @@ agenthub governance check --output json
 
 | 错误码 | 常见原因 | 处理 |
 |---|---|---|
-| `ENV_UNAVAILABLE` | 目标平台未探测到；选择了 DSH；或 workflow executor 不在 PATH | `env list` / `env inspect <agent>` 确认目录与配置；DSH 需先锚定资产落点；workflow 检查 executor 是否在 PATH |
+| `ENV_UNAVAILABLE` | 目标平台未探测到；对 DSH 安装 MCP（走 Cordis bundle，尚未实现）；或 workflow executor 不在 PATH | `env list` / `env inspect <agent>` 确认目录与配置；DSH 仅支持技能安装；workflow 检查 executor 是否在 PATH |
+| `TARGET_FILE_LOCKED` | 另一进程正持有同一目标/同一配置文件的写锁（或文件被外部程序占用） | 查看 `governance check` 的 `write_locks` 获知持锁 pid/op；等待其结束或调大 `security.lock_timeout_ms`（默认 5000ms） |
 | `SECURITY_BLOCKED` | 来源未 trusted；用户修改过托管文件；来源被停用 | `asset source trust <id> trusted`；或 `--confirm`；或启用来源 |
 | `TARGET_PATH_OWNED_BY_OTHER_INSTALLATION` | 目标路径已被其它安装占用 | 先卸载占用方，或确认后 `--force-take-ownership` |
 | `ASSET_VERSION_IMMUTABLE_VIOLATION` | 同版本号内容变化（commit 变了） | 提升 Manifest 版本号后重新提交、同步 |
 | `ASSET_SOURCE_AMBIGUOUS` | 同 ID 资产存在于多个来源 | 安装时显式 `--source <id>` |
 | `SOURCE_SYNC_FAILED` | 网络 / 凭据 / 分支名错误 | 在缓存目录手动执行 `git fetch` 检查；确认 URL 不含凭据、Git 凭据管理器可用 |
 | `RECOVERY_MANUAL_REQUIRED` | 未完成操作无法自动判定 | 看 `operation info <id>` 的 journal，再人工处理；`operation recover --dry-run` 先预演 |
-| `DB_MIGRATION_FAILED` | 数据库损坏或迁移失败 | 用 `workspace restore --from backups/agenthub-backup-<ts>.db` 恢复 |
+| `DB_MIGRATION_FAILED` | 数据库损坏或迁移失败 | 用 `workspace restore --from backups/db/agenthub-backup-<ts>.db` 恢复 |
 
 所有命令加 `--output json` 返回统一信封；错误时 `error.code` / `error.exit_code` / `error.details` 可用于脚本判断。
 
@@ -447,13 +453,13 @@ agenthub governance check --output json
 2. **信任是写操作前置**：新来源默认 `unknown`，安装 / 更新 / 配置写入会被阻止；同步本身允许但会带 warning。
 3. **版本不可变**：同版本改内容必须升版本号，否则同步直接失败（退出码 5）。
 4. **路径与换行**：Windows 上路径按大小写不敏感比较，词法非法（尾点/空格/保留设备名）在计划阶段拒绝；`content_hash` 依赖 checkout 换行策略，跨机器复现请在仓库加 `.gitattributes` 固定 EOL，并用 `asset info` 查 `eol_policy`。
-5. **回滚限制**：`--to-operation` 是可靠入口；file_tree 首次安装只备份了“原本已存在的文件”，若全部是新建文件则没有可还原的历史内容；`--to-version` 为启发式匹配。`config_merge` 回滚依赖写入前配置备份（更新前已备份）；若首次安装时配置文件不存在，回滚到该次安装会移除托管 server 条目。
-6. **DSH 仅探测**：`~/.dsh` 未发现文件式 skill/MCP 约定，安装会被拒绝；需要打开客户端确认资产格式后再接入。
-7. **项目级目标未实测**：项目级技能目录与 MCP 配置路径目前是约定值；平台是否需要重启或刷新才识别新技能未验证。
-8. **并发**：没有跨进程互斥锁；避免同时运行多个写同一目标目录的 agenthub 进程（唯一索引与 rename 只能兜底）。
-9. **备份保留范围**：安装/更新后按 `backup_max_count`（默认 10）与 `backup_max_bytes`（默认 2 GiB）清理 `backups/<opID>/`；MCP 的 `.agenthub-backups/` 与迁移备份 `agenthub-backup-*.db` 不参与轮转。
+5. **回滚说明**：file_tree 回滚按快照清单的 Git revision 从来源仓库物化文件；若来源仓库被 force-push 且本地对象已被 GC 回收，该快照不可回滚，会返回 `ROLLBACK_SNAPSHOT_UNAVAILABLE` 并列出可用快照。`config_merge` 回滚依赖写入前配置备份；若首次安装时配置文件不存在，回滚到该次安装会移除托管 server 条目。
+6. **DSH**：技能支持文件式接入（`~/.dsh/skills`、`<项目>/.dsh/skills`，默认热监听）；MCP 走 Cordis configuration-only bundle，当前对 DSH 安装 MCP 会返回 `ENV_UNAVAILABLE`（后续实现 bundle placement）。
+7. **项目级实机验证**：各平台的全局/项目级路径已按官方文档与 regedit/本机目录核实；客户端是否需要重启/重载才识别新技能，以及 Trae「项目级 MCP」开关的确切设置键名，仍属人工核验项（安装结果已对 Trae 项目级 MCP 与 CodeBuddy 项目级审批给出 warning）。
+8. **并发**：install / update / uninstall / rollback / config_merge / recover / source sync 已加跨进程 OS 句柄锁（Windows `LockFileEx` / Unix `flock`，进程被强杀由内核释放）。冲突返回 `TARGET_FILE_LOCKED`（退出码 6）并带持锁者 pid/op_id；`governance check` 的 `write_locks` 报告活跃持锁者；不做自动抢占。
+9. **备份保留范围**：`backups/ops/<opID>/` 与 `backups/config/<opID>.<ext>` 合计按 `backup_max_count`（默认 10）与 `backup_max_bytes`（默认 2 GiB）清理；`backups/db/agenthub-backup-*.db` 按 `backup_db_keep`（默认 5）、`backups/db/pre-restore-*.db` 按 `backup_pre_restore_keep`（默认 3）清理；`security.backup_protect_globs` 命中的项永不清理；每次删除写入 `audit_events(backup_pruned)`。旧 `.agenthub-backups/` 不再新增写入。
 10. **Workflow 执行器**：执行前已预检 executor 是否存在（缺失退出码 7）；仍不实现工作流编排，只记录调用结果。
-11. **MCP 配置文件**：TOML 注释会丢失；JSON 会按 2 空格缩进重排。
+11. **MCP 配置文件**：TOML 与 JSON 注释在写回后不保留（JSONC 可解析，原文见写入前备份）；JSON 会按 2 空格缩进重排。
 12. **依赖**：目前只做直接依赖记录与索引，没有完整传递闭包求解；复杂依赖需要人工确认。
 
 ---

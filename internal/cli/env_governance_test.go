@@ -15,10 +15,10 @@ import (
 // TestEnvCommandsPersistEnvironmentSnapshots：env list / inspect 把探测结果 upsert 到 environments 表。
 func TestEnvCommandsPersistEnvironmentSnapshots(t *testing.T) {
 	dir := t.TempDir()
-	for _, id := range []string{"workbuddy", "trae", "codebuddy", "codex"} {
+	for _, id := range []string{"workbuddy", "trae-cn", "trae", "codebuddy", "codex"} {
 		root := filepath.Join(dir, id)
 		os.MkdirAll(root, 0o755)
-		t.Setenv("AGENTHUB_"+strings.ToUpper(id)+"_SKILLS_OVERRIDE", root)
+		t.Setenv("AGENTHUB_"+envPlatform(id)+"_SKILLS_OVERRIDE", root)
 	}
 	dshHome := filepath.Join(dir, "dsh-home")
 	os.MkdirAll(filepath.Join(dshHome, ".dsh"), 0o755)
@@ -38,8 +38,8 @@ func TestEnvCommandsPersistEnvironmentSnapshots(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM environments`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 5 {
-		t.Errorf("environments rows = %d, want 5", count)
+	if count != 6 {
+		t.Errorf("environments rows = %d, want 6", count)
 	}
 	var detected int
 	if err := db.QueryRow(`SELECT detected FROM environments WHERE agent='workbuddy'`).Scan(&detected); err != nil {
@@ -56,8 +56,8 @@ func TestEnvCommandsPersistEnvironmentSnapshots(t *testing.T) {
 	if err := json.Unmarshal([]byte(snap), &m); err != nil {
 		t.Fatalf("snapshot json: %v", err)
 	}
-	if m["probe_only"] != true {
-		t.Errorf("dsh snapshot should keep probe_only=true: %v", m["probe_only"])
+	if m["probe_only"] == true {
+		t.Errorf("dsh should no longer be probe_only after skill file_tree support: %v", m["probe_only"])
 	}
 	// env inspect 走 upsert，不产生重复行
 	if out, code := runCLI(t, cfgPath, "--output", "json", "env", "inspect", "trae"); code != 0 {
@@ -66,8 +66,8 @@ func TestEnvCommandsPersistEnvironmentSnapshots(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM environments`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 5 {
-		t.Errorf("environments rows after inspect = %d, want 5 (upsert)", count)
+	if count != 6 {
+		t.Errorf("environments rows after inspect = %d, want 6 (upsert)", count)
 	}
 }
 

@@ -8,28 +8,33 @@ import (
 	"time"
 )
 
-// PruneBackups 按 ODR-007 清理操作备份目录（backups/<opID>/）：
-//   - 保留最近 backup_max_count 个；
-//   - 总占用超过 backup_max_bytes 时从最旧开始继续删（至少保留最新 1 个）；
-//   - 被 installation_files.backup_ref 引用、或对应 operation 未结束的备份不删除。
+// PruneBackups 按 ODR-007 / 06 §11 清理备份（只删未被保护的项，每次删除写 audit_events）：
 //
-// 返回删除的目录数。迁移备份（agenthub-backup-*.db）与 installations/ 镜像不在此范围。
+//	<backups>/ops/<opID>/ 与旧布局 <backups>/<opID>/   ：ops 类，保留最近 backup_max_count 个；
+//	<backups>/config/<opID>.<ext>                       ：config 类，保留最近 backup_max_count 个；
+//	ops + config 合计超过 backup_max_bytes 时从最旧未保护项开始删（每类至少保留最新 1 个）；
+//	<backups>/db/agenthub-backup-*.db                   ：保留最近 backup_db_keep（默认 5）份；
+//	<backups>/db/pre-restore-*.db                       ：保留最近 backup_pre_restore_keep（默认 3）份。
+//
+// 保护集合：未结束 Operation 的备份、被 installation_files.backup_ref 引用的备份、
+// 命中 security.backup_protect_globs 的备份；受保护项永不删除。若只剩受保护项仍超预算，
+// 记录 backup_budget_exceeded 审计事件并停止删除（不硬删保护项）。
+// snapshots/、installations/ 不参与清理。
 func (s *Service) PruneBackups() int {
 	root := s.Cfg.ResolvedPaths().Backups
 	ents, err := os.ReadDir(root)
 	if err != nil {
 		return 0
 	}
-	protected := map[string]bool{}
+
+	// 保护集合
+	protectedOps := map[string]bool{}
 	if rows, qerr := s.DB.Query(`SELECT backup_ref FROM installation_files WHERE backup_ref IS NOT NULL AND backup_ref != ''`); qerr == nil {
 		for rows.Next() {
 			var ref string
 			if rows.Scan(&ref) == nil {
-				ref = filepath.ToSlash(ref)
-				if strings.HasPrefix(ref, "backups/") {
-					if op := strings.SplitN(strings.TrimPrefix(ref, "backups/"), "/", 2)[0]; op != "" {
-						protected[op] = true
-					}
+				if op := opIDFromBackupRef(ref); op != "" {
+					protectedOps[op] = true
 				}
 			}
 		}
@@ -39,21 +44,47 @@ func (s *Service) PruneBackups() int {
 		for rows.Next() {
 			var id string
 			if rows.Scan(&id) == nil {
-				protected[id] = true
+				protectedOps[id] = true
 			}
 		}
 		rows.Close()
 	}
+	globs := s.Cfg.Security.BackupProtectGlobs
 
-	type cand struct {
-		name string
-		path string
-		size int64
-		mod  time.Time
+	type entry struct {
+		key       string // 唯一键：category + ":" + name
+		category  string // ops | config
+		opID      string
+		path      string
+		rel       string // 相对 backups 根的 slash 路径（审计与 glob 用）
+		globRels  []string
+		size      int64
+		mod       time.Time
+		protected bool
 	}
-	var dirs []cand
+	var entries []entry
+	// ops：新布局 ops/*（目录）；旧布局 <root>/*（目录，排除保留目录名）
+	reserved := map[string]bool{"ops": true, "config": true, "db": true, "snapshots": true, "installations": true}
+	if sub, serr := os.ReadDir(filepath.Join(root, "ops")); serr == nil {
+		for _, e := range sub {
+			if !e.IsDir() {
+				continue
+			}
+			info, ierr := e.Info()
+			if ierr != nil {
+				continue
+			}
+			p := filepath.Join(root, "ops", e.Name())
+			entries = append(entries, entry{
+				key: "ops:" + e.Name(), category: "ops", opID: e.Name(), path: p,
+				rel: "ops/" + e.Name(), globRels: []string{"ops/" + e.Name(), e.Name()},
+				size: pathSize(p), mod: info.ModTime(),
+				protected: protectedOps[e.Name()] || matchesProtectGlobs(globs, "ops/"+e.Name(), e.Name()),
+			})
+		}
+	}
 	for _, e := range ents {
-		if !e.IsDir() || e.Name() == "installations" {
+		if !e.IsDir() || reserved[e.Name()] {
 			continue
 		}
 		info, ierr := e.Info()
@@ -61,39 +92,157 @@ func (s *Service) PruneBackups() int {
 			continue
 		}
 		p := filepath.Join(root, e.Name())
-		dirs = append(dirs, cand{e.Name(), p, pathSize(p), info.ModTime()})
+		entries = append(entries, entry{
+			key: "ops:" + e.Name(), category: "ops", opID: e.Name(), path: p,
+			rel: e.Name(), globRels: []string{e.Name(), "ops/" + e.Name()},
+			size: pathSize(p), mod: info.ModTime(),
+			protected: protectedOps[e.Name()] || matchesProtectGlobs(globs, e.Name(), "ops/"+e.Name()),
+		})
 	}
-	sort.Slice(dirs, func(i, j int) bool { return dirs[i].mod.After(dirs[j].mod) })
+	// config：<root>/config/*（文件）
+	if sub, serr := os.ReadDir(filepath.Join(root, "config")); serr == nil {
+		for _, e := range sub {
+			if e.IsDir() {
+				continue
+			}
+			info, ierr := e.Info()
+			if ierr != nil {
+				continue
+			}
+			name := e.Name()
+			base := name
+			if i := strings.Index(base, "."); i >= 0 {
+				base = base[:i]
+			}
+			entries = append(entries, entry{
+				key: "config:" + name, category: "config", opID: base, path: filepath.Join(root, "config", name),
+				rel: "config/" + name, globRels: []string{"config/" + name},
+				size: info.Size(), mod: info.ModTime(),
+				protected: protectedOps[base] || matchesProtectGlobs(globs, "config/"+name),
+			})
+		}
+	}
 
 	maxCount := s.Cfg.BackupMaxCount()
 	maxBytes := s.Cfg.BackupMaxBytes()
-	keep := map[string]bool{}
-	total := int64(0)
-	for i, d := range dirs {
-		if protected[d.name] || i < maxCount {
-			keep[d.name] = true
-			total += d.size
-		}
-	}
 	removed := 0
-	// 超出字节上限：从最旧的未保护项开始删（保留最新 1 个）
-	for i := len(dirs) - 1; i > 0 && total > maxBytes; i-- {
-		d := dirs[i]
-		if protected[d.name] || !keep[d.name] {
-			continue
+	// 各类别内按修改时间倒序（新→旧）
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].mod.Equal(entries[j].mod) {
+			return entries[i].mod.After(entries[j].mod)
 		}
-		if os.RemoveAll(d.path) == nil {
-			delete(keep, d.name)
-			total -= d.size
-			removed++
+		return entries[i].key < entries[j].key
+	})
+	keep := map[string]bool{}
+	catIdx := map[string]int{}
+	total := int64(0)
+	for i := range entries {
+		e := &entries[i]
+		idx := catIdx[e.category]
+		catIdx[e.category] = idx + 1
+		if e.protected || idx < maxCount {
+			keep[e.key] = true
+			total += e.size
 		}
 	}
-	for _, d := range dirs {
-		if keep[d.name] {
+	// 删除超出数量的未保护项
+	for i := range entries {
+		e := &entries[i]
+		if keep[e.key] {
 			continue
 		}
-		if os.RemoveAll(d.path) == nil {
+		if os.RemoveAll(e.path) == nil {
 			removed++
+			s.recordAudit("backup_pruned", e.opID, map[string]any{
+				"path": e.rel, "category": e.category, "size": e.size, "reason": "over_count",
+			})
+		}
+	}
+	// 超出字节上限：从最旧未保护项开始删（每类至少保留最新 1 个）
+	kept := make([]*entry, 0)
+	for i := range entries {
+		if keep[entries[i].key] {
+			kept = append(kept, &entries[i])
+		}
+	}
+	// kept 顺序为 新→旧；每类最新 1 个始终保留
+	newestKeys := map[string]bool{}
+	seenCat := map[string]bool{}
+	for _, e := range kept {
+		if !seenCat[e.category] {
+			seenCat[e.category] = true
+			newestKeys[e.key] = true
+		}
+	}
+	for i := len(kept) - 1; i >= 0 && total > maxBytes; i-- {
+		e := kept[i]
+		if e.protected || newestKeys[e.key] {
+			continue
+		}
+		if os.RemoveAll(e.path) == nil {
+			delete(keep, e.key)
+			total -= e.size
+			removed++
+			s.recordAudit("backup_pruned", e.opID, map[string]any{
+				"path": e.rel, "category": e.category, "size": e.size, "reason": "over_bytes",
+			})
+		}
+	}
+	if total > maxBytes {
+		s.recordAudit("backup_budget_exceeded", "", map[string]any{
+			"total_bytes": total, "limit_bytes": maxBytes, "reason": "remaining items are protected or newest",
+		})
+	}
+
+	// DB 目录：迁移备份与 pre-restore 副本按各自份数保留（不参与文件备份配额）
+	dbDir := filepath.Join(root, "db")
+	removed += s.pruneDBDir(dbDir, "agenthub-backup-*.db", s.Cfg.BackupDBKeep(), "db_backup")
+	removed += s.pruneDBDir(dbDir, "pre-restore-*.db", s.Cfg.BackupPreRestoreKeep(), "pre_restore")
+	return removed
+}
+
+// pruneDBDir 按通配保留最近 keep 份文件，其余删除并记审计。
+func (s *Service) pruneDBDir(dir, pattern string, keep int, kind string) int {
+	if keep < 1 {
+		keep = 1
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	type fi struct {
+		name string
+		mod  time.Time
+		size int64
+	}
+	var files []fi
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		ok, merr := filepath.Match(pattern, e.Name())
+		if merr != nil || !ok {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		files = append(files, fi{e.Name(), info.ModTime(), info.Size()})
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].mod.Equal(files[j].mod) {
+			return files[i].mod.After(files[j].mod)
+		}
+		return files[i].name > files[j].name
+	})
+	removed := 0
+	for i := keep; i < len(files); i++ {
+		if os.Remove(filepath.Join(dir, files[i].name)) == nil {
+			removed++
+			s.recordAudit("backup_pruned", "", map[string]any{
+				"path": "db/" + files[i].name, "category": kind, "size": files[i].size, "reason": "db_over_count",
+			})
 		}
 	}
 	return removed

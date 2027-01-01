@@ -3,7 +3,6 @@ package install
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +28,8 @@ type InstallationView struct {
 	Status      string `json:"status"`
 	InstalledAt string `json:"installed_at"`
 	FileCount   int    `json:"file_count"`
+	// Snapshots 仅 installation info 填充：可回滚快照与可用性标注（06 §8）。
+	Snapshots []SnapshotView `json:"snapshots,omitempty"`
 }
 
 // ListInstallations 列出全部安装。
@@ -176,16 +177,11 @@ func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 	return res, nil
 }
 
-// restoreBackup 从备份还原被覆盖的旧文件。
+// restoreBackup 从备份还原被覆盖的旧文件（新 ops/<op>/<rel> 与旧 backups/<op>/<rel> 均兼容）。
 func (s *Service) restoreBackup(backupRef, target string) error {
-	// backupRef 形如 backups/<opID>/<rel>
-	p := filepath.Join(s.Cfg.Dir, "..", backupRef)
-	if _, err := os.Stat(p); err != nil {
-		// 尝试直接拼 backups 目录
-		p = filepath.Join(s.Cfg.Dir, backupRef)
-		if _, err2 := os.Stat(p); err2 != nil {
-			return fmt.Errorf("backup not found: %s", backupRef)
-		}
+	p, rerr := s.resolveBackupRef(backupRef)
+	if rerr != nil {
+		return rerr
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {

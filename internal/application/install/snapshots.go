@@ -253,7 +253,7 @@ func buildSnapshotManifest(ws, instID, opID string, plan *Plan, oldByTarget map[
 			ref = old.backupRef
 		} else if wm == string(domain.WriteOverwritten) && f.WriteMode != "" {
 			// 首次安装：备份引用即 backups/<opID>/<rel>（与 commit 写入 DB 的语义一致）
-			ref = "backups/" + opID + "/" + filepath.ToSlash(f.RelPath)
+			ref = "ops/" + opID + "/" + filepath.ToSlash(f.RelPath)
 		}
 		m.Files = append(m.Files, SnapshotFile{
 			RelPath: filepath.ToSlash(f.RelPath), TargetPath: f.TargetPath,

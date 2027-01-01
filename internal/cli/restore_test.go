@@ -78,8 +78,8 @@ func TestWorkspaceRestoreFromBackup(t *testing.T) {
 	if !contains(out, "proj-a") {
 		t.Errorf("restored database lost project A: %s", out)
 	}
-	// 安全副本存在
-	matches, _ := filepath.Glob(dbPath + ".pre-restore-*")
+	// 安全副本存在（统一收口到 <backups>/db/pre-restore-*.db）
+	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(dbPath), "backups", "db", "pre-restore-*.db"))
 	if len(matches) == 0 {
 		t.Errorf("previous database safety copy not found")
 	}

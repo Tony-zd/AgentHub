@@ -250,8 +250,8 @@ func (s *Service) executeUpdate(res *UpdateResult, cur *InstallationView, files 
 	// 标记 Installation 为 updating（02 §4.3）
 	s.setInstStatus(cur.ID, domain.InstUpdating)
 
-	// 4) Backup：备份将被覆盖的新文件目标 + 将被删除的旧文件
-	bakDir := filepath.Join(s.Cfg.ResolvedPaths().Backups, opID)
+	// 4) Backup：备份将被覆盖的新文件目标 + 将被删除的旧文件（新布局 backups/ops/<opID>/）
+	bakDir := s.opsBackupDir(opID)
 	if err := os.MkdirAll(bakDir, 0o755); err != nil {
 		s.revertUpdateInst(cur.ID)
 		return res, err
@@ -388,10 +388,10 @@ func (s *Service) commitUpdate(cur *InstallationView, plan *Plan, opID string, o
 			if old.backupRef != "" {
 				bakRef = old.backupRef
 			} else if writeMode == string(domain.WriteOverwritten) {
-				bakRef = "backups/" + opID + "/" + filepath.ToSlash(f.RelPath)
+				bakRef = "ops/" + opID + "/" + filepath.ToSlash(f.RelPath)
 			}
 		} else if writeMode == string(domain.WriteOverwritten) {
-			bakRef = "backups/" + opID + "/" + filepath.ToSlash(f.RelPath)
+			bakRef = "ops/" + opID + "/" + filepath.ToSlash(f.RelPath)
 		}
 		if _, err := tx.Exec(`INSERT INTO installation_files
 			(installation_id, workspace_id, relative_path, target_path, norm_target_path, installed_sha256, observed_sha256, write_mode, backup_ref, file_type, ownership_status, last_verified_at)
@@ -482,15 +482,11 @@ func (s *Service) revertUpdateInst(instID string) {
 	s.setInstStatus(instID, domain.InstInstalled)
 }
 
-// restoreBackupRef 按 installation_files.backup_ref 的约定路径还原文件。
+// restoreBackupRef 按 installation_files.backup_ref 的约定路径还原文件（新 ops/<op>/<rel> 与旧 backups/<op>/<rel> 均兼容）。
 func (s *Service) restoreBackupRef(backupRef, target string) error {
-	// backupRef 形如 backups/<opID>/<rel>，相对于配置目录
-	p := filepath.Join(s.Cfg.Dir, filepath.FromSlash(backupRef))
-	if _, err := os.Stat(p); err != nil {
-		p = filepath.Join(s.Cfg.ResolvedPaths().Backups, filepath.FromSlash(backupRef))
-		if _, err2 := os.Stat(p); err2 != nil {
-			return fmt.Errorf("backup not found: %s", backupRef)
-		}
+	p, rerr := s.resolveBackupRef(backupRef)
+	if rerr != nil {
+		return rerr
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
@@ -773,7 +769,7 @@ func (s *Service) targetsMatchPlan(plan *Plan) bool {
 
 // rollbackFromPlan 按 plan 与备份目录恢复操作前状态（供 recover 使用）。
 func (s *Service) rollbackFromPlan(plan *Plan, opID string) error {
-	bakDir := filepath.Join(s.Cfg.ResolvedPaths().Backups, opID)
+	bakDir := s.resolveOpsBackupDir(opID)
 	if _, err := os.Stat(bakDir); err != nil {
 		return fmt.Errorf("backup dir missing: %s", bakDir)
 	}

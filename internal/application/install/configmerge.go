@@ -202,8 +202,8 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 	}
 	res.State = string(domain.OpPlanned)
 
-	// 备份（同卷：配置目录下的 .agenthub-backups/<opID>.<ext>）
-	bakPath := filepath.Join(filepath.Dir(cfgPath), ".agenthub-backups", opID+mcpSpec.ext())
+	// 备份（统一收口到 <backups>/config/<opID>.<ext>，不再在用户配置目录/项目目录旁写 .agenthub-backups）
+	bakPath := s.configBackupPath(opID, mcpSpec.ext())
 	if existedFile {
 		if b, rerr := os.ReadFile(cfgPath); rerr == nil {
 			_ = os.MkdirAll(filepath.Dir(bakPath), 0o755)
@@ -264,7 +264,7 @@ func (s *Service) InstallConfig(opt ConfigInstallOptions) (*ConfigResult, error)
 	cf, _ := pathnorm.Casefold(cfgPath)
 	var bakRef any
 	if existedFile {
-		bakRef = ".agenthub-backups/" + opID + mcpSpec.ext()
+		bakRef = "config/" + opID + mcpSpec.ext()
 	}
 	if _, err := tx.Exec(`INSERT INTO installation_files
 		(installation_id, workspace_id, relative_path, target_path, norm_target_path, installed_sha256, observed_sha256, write_mode, backup_ref, file_type, ownership_status, last_verified_at)
@@ -558,23 +558,25 @@ func (s *Service) UninstallConfig(assetID string, confirm bool) (*ConfigResult, 
 	ms, _ := doc[mcpSpec.Section].(map[string]any)
 	restored := false
 	if writeMode == string(domain.WriteOverwritten) && backupRef != "" {
-		if prevDoc, _, perr := readConfigDoc(filepath.Join(filepath.Dir(cfgPath), filepath.FromSlash(backupRef)), mcpSpec.Format); perr == nil {
-			if prevEntry, ok := getMCPServer(prevDoc, mcpSpec.Section, server); ok {
-				// 保留当前条目中用户后来添加的自定义字段（非托管键）
-				merged := map[string]any{}
-				for k, v := range prevEntry {
-					merged[k] = v
-				}
-				for k, v := range entry {
-					if k == "command" || k == "args" || k == "env" {
-						continue
-					}
-					if _, exists := merged[k]; !exists {
+		if bakFile := s.resolveConfigBackupRef(cfgPath, backupRef, mcpSpec.ext()); bakFile != "" {
+			if prevDoc, _, perr := readConfigDoc(bakFile, mcpSpec.Format); perr == nil {
+				if prevEntry, ok := getMCPServer(prevDoc, mcpSpec.Section, server); ok {
+					// 保留当前条目中用户后来添加的自定义字段（非托管键）
+					merged := map[string]any{}
+					for k, v := range prevEntry {
 						merged[k] = v
 					}
+					for k, v := range entry {
+						if k == "command" || k == "args" || k == "env" {
+							continue
+						}
+						if _, exists := merged[k]; !exists {
+							merged[k] = v
+						}
+					}
+					ms[server] = merged
+					restored = true
 				}
-				ms[server] = merged
-				restored = true
 			}
 		}
 	}
@@ -698,8 +700,8 @@ func (s *Service) UpdateConfig(assetID string, version string, confirm bool, dry
 		opID = newOperationID(string(domain.OpTypeConfigWrite))
 	}
 	res.OperationID = opID
-	// 更新前备份当前配置（供 rollback 使用；同卷配置目录下的 .agenthub-backups/<opID>.<ext>）
-	bakPath := filepath.Join(filepath.Dir(cfgPath), ".agenthub-backups", opID+mcpSpec.ext())
+	// 更新前备份当前配置（供 rollback 使用；统一收口到 <backups>/config/<opID>.<ext>）
+	bakPath := s.configBackupPath(opID, mcpSpec.ext())
 	if b, rerr := os.ReadFile(cfgPath); rerr == nil {
 		_ = os.MkdirAll(filepath.Dir(bakPath), 0o755)
 		_ = os.WriteFile(bakPath, b, 0o644)
@@ -838,20 +840,16 @@ func (s *Service) RollbackConfig(assetID, toOperation, toVersion string) (*Confi
 		curEntry = map[string]any{}
 	}
 
-	// 读取目标操作写入前的备份
-	bakPath := filepath.Join(filepath.Dir(cfgPath), ".agenthub-backups", targetOpID+mcpSpec.ext())
+	// 读取目标操作写入前的备份（新位置 <backups>/config 优先，兼容旧 .agenthub-backups）
+	bakPath := s.findConfigBackupPath(cfgPath, targetOpID, mcpSpec.ext())
 	var prevEntry map[string]any
 	prevExists := false
-	if _, berr := os.Stat(bakPath); berr == nil {
+	if bakPath != "" {
 		prevDoc, _, perr := readConfigDoc(bakPath, mcpSpec.Format)
 		if perr != nil {
 			return nil, errors.Newf(errors.CodeConfigInvalid, map[string]any{"path": bakPath, "reason": perr.Error()}, "parse config backup: %v", perr)
 		}
 		prevEntry, prevExists = getMCPServer(prevDoc, mcpSpec.Section, server)
-	} else if !os.IsNotExist(berr) {
-		return nil, errors.Wrap(errors.CodeRollbackUnavail, map[string]any{
-			"asset_id": assetID, "target_version": toVersion, "available": s.configSnapshots(assetID),
-		}, berr)
 	} else {
 		// 无备份：只允许回滚到“当时文件尚不存在/条目为首次创建”的 install 操作
 		wm, _ := opSnapshot["write_mode"].(string)

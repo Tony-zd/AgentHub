@@ -113,6 +113,11 @@ func TestFileTreeRollbackVersionDiffAndActiveState(t *testing.T) {
 	if readFileStr(t, filepath.Join(installed, "notes.txt")) != "new-note\n" {
 		t.Fatalf("notes.txt missing in v1.1.0")
 	}
+	// installation info 标注可回滚快照（上一快照 1.0.0 可回滚，当前快照不可回滚）
+	outInfo, _ := runCLI(t, cfgPath, "--output", "json", "installation", "info", "skill-alpha")
+	if !contains(outInfo, `"snapshots"`) || !contains(outInfo, `"rollback_available": true`) || !contains(outInfo, `"version": "1.0.0"`) {
+		t.Errorf("installation info should annotate rollback snapshots: %s", outInfo)
+	}
 
 	// 回滚到 1.0.0：内容恢复、helper.txt 补回、notes.txt 移除
 	out, code := runCLI(t, cfgPath, "--output", "json", "asset", "rollback", "skill-alpha", "--to-version", "1.0.0")

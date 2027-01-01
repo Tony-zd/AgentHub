@@ -45,7 +45,12 @@ func RestoreBackup(dbPath, backupPath string) (string, error) {
 	}
 	prev := ""
 	if _, err := os.Stat(dbPath); err == nil {
-		prev = dbPath + ".pre-restore-" + time.Now().UTC().Format("20060102T150405")
+		// 恢复前安全副本统一收口到 <backups>/db/pre-restore-<ts>.db
+		safetyDir := filepath.Join(filepath.Dir(dbPath), "backups", "db")
+		if err := os.MkdirAll(safetyDir, 0o755); err != nil {
+			return "", err
+		}
+		prev = filepath.Join(safetyDir, "pre-restore-"+time.Now().UTC().Format("20060102T150405")+".db")
 		if err := copyFile(dbPath, prev); err != nil {
 			return "", err
 		}

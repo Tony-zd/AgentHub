@@ -91,11 +91,16 @@ func newInstallationCmd(app *App) *cobra.Command {
 			}
 			for _, v := range views {
 				if v.ID == args[0] || v.AssetID == args[0] {
+					// 快照与可回滚标注（与 asset rollback 共用同一份快照清单）
+					v.Snapshots = svc.InstallationSnapshots(v)
 					if app.Printer.JSON {
 						return app.Printer.PrintJSON(NewEnvelope("installation.info", v))
 					}
 					app.Printer.Text("id: %s\nasset: %s\nversion: %s\nscope: %s\ntarget: %s\nstatus: %s",
 						v.ID, v.AssetID, v.Version, v.Scope, v.TargetPath, v.Status)
+					for _, sn := range v.Snapshots {
+						app.Printer.Text("  snapshot %s version=%s rollback_available=%v %s", sn.OperationID, sn.Version, sn.RollbackAvailable, sn.Reason)
+					}
 					return nil
 				}
 			}

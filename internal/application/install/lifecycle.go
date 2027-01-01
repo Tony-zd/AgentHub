@@ -262,8 +262,8 @@ func (s *Service) Execute(plan *Plan, opt Options) (*PlanResult, error) {
 	}
 	res := &PlanResult{Plan: plan, OperationID: opID, State: string(domain.OpPlanned)}
 
-	// 4. Backup
-	bakDir := filepath.Join(s.Cfg.ResolvedPaths().Backups, opID)
+	// 4. Backup（新布局 backups/ops/<opID>/）
+	bakDir := s.opsBackupDir(opID)
 	if err := s.backup(plan, bakDir); err != nil {
 		s.fail(opID, j, "backup", err, res)
 		return res, err
@@ -499,7 +499,7 @@ func (s *Service) commit(plan *Plan, opt Options, opID string) (string, error) {
 		cf, _ := pathnorm.Casefold(f.TargetPath)
 		var bakRef any
 		if f.WriteMode == string(domain.WriteOverwritten) {
-			bakRef = filepath.Join("backups", opID, filepath.FromSlash(f.RelPath))
+			bakRef = "ops/" + opID + "/" + filepath.ToSlash(f.RelPath)
 		}
 		if _, err := tx.Exec(`INSERT INTO installation_files
 			(installation_id, workspace_id, relative_path, target_path, norm_target_path, installed_sha256, observed_sha256, write_mode, backup_ref, file_type, ownership_status, last_verified_at)

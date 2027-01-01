@@ -6,6 +6,7 @@ package database
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -78,7 +79,12 @@ func Migrate(db *sql.DB, backupDir string) ([]int, error) {
 			continue
 		}
 		if backupDir != "" && current > 0 {
-			if _, err := Backup(db, backupDir); err != nil {
+			// 备份统一收口到 <backups>/db/（与文件备份 / 快照清单分目录）
+			dbBackupDir := filepath.Join(backupDir, "db")
+			if err := os.MkdirAll(dbBackupDir, 0o755); err != nil {
+				return applied, err
+			}
+			if _, err := Backup(db, dbBackupDir); err != nil {
 				return applied, err
 			}
 		}

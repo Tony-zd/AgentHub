@@ -161,14 +161,65 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 	rollbackCmd.Flags().StringVar(&rbOp, "to-operation", "", "rollback to a specific operation snapshot")
 	rollbackCmd.Flags().StringVar(&rbVer, "to-version", "", "rollback to a specific version")
 
+	var updSource, updVersion string
+	var updDryRun, updConfirm bool
 	updateCmd := &cobra.Command{
 		Use:   "update <asset-id>",
-		Short: "Update an asset to a newer version",
+		Short: "Update an installed asset to a newer version",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return errors.New(errors.CodeGeneric, map[string]any{"cause": "update not implemented in this build"})
+			cfg, err := app.loadConfig()
+			if err != nil {
+				return err
+			}
+			db, err := app.openDB(cfg)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			svc := install.New(db, cfg)
+			assetID := args[0]
+
+			cur, err := svc.ActiveInstallation(assetID)
+			if err != nil {
+				return err
+			}
+			srcID := updSource
+			if srcID == "" {
+				srcID = cur.SourceID
+			}
+			if err := checkTrust(app, cfg, db, srcID, assetID); err != nil {
+				return err
+			}
+			// 目标根沿用现安装的 target_path
+			files, err := collectAssetFiles(db.DB, assetID, srcID, cur.TargetPath)
+			if err != nil {
+				return err
+			}
+			res, err := svc.Update(install.UpdateOptions{
+				AssetID: assetID, SourceID: srcID, Version: updVersion, Files: files,
+				DryRun: updDryRun, Confirm: updConfirm,
+			})
+			if err != nil {
+				return err
+			}
+			if app.Printer.JSON {
+				return app.Printer.PrintJSON(NewEnvelope("asset.update", res))
+			}
+			if res.DryRun || res.State == "up_to_date" {
+				app.Printer.Text("%s: %s -> %s (%d changed, %d added, %d removed)",
+					assetID, res.FromVersion, res.ToVersion, len(res.Changed), len(res.Added), len(res.Removed))
+				return nil
+			}
+			app.Printer.Text("updated %s %s -> %s (op %s, state %s)", assetID, res.FromVersion, res.ToVersion, res.OperationID, res.State)
+			return nil
 		},
 	}
+	updateCmd.Flags().StringVar(&updSource, "source", "", "asset source id (defaults to installed source)")
+	updateCmd.Flags().StringVar(&updVersion, "version", "", "target version (default: latest)")
+	updateCmd.Flags().BoolVar(&updDryRun, "dry-run", false, "only compute and print the change plan")
+	updateCmd.Flags().BoolVar(&updConfirm, "confirm", false, "confirm overwriting user-modified managed files")
+
 	return []*cobra.Command{installCmd, uninstallCmd, rollbackCmd, updateCmd}
 }
 

@@ -319,67 +319,6 @@ func (s *Service) findLatestBackup() string {
 	return latest
 }
 
-// Recover 执行 operation recover 判定表（08 §3.1）。
-func (s *Service) Recover(dryRun bool) ([]map[string]any, error) {
-	opDir := s.Cfg.ResolvedPaths().Operations
-	names, err := journal.List(opDir)
-	if err != nil {
-		return nil, err
-	}
-	var out []map[string]any
-	for _, name := range names {
-		opID := name[:len(name)-len(".jsonl")]
-		// 跳过已结束的 op
-		var status string
-		if err := s.DB.QueryRow(`SELECT status FROM operations WHERE id=?`, opID).Scan(&status); err != nil {
-			continue
-		}
-		if status == string(domain.OpCommitted) || status == string(domain.OpRolledBack) || status == string(domain.OpFailed) || status == string(domain.OpCancelled) {
-			continue
-		}
-		entries, _ := journal.Read(opDir, opID)
-		last := journal.LastState(entries)
-		rec := map[string]any{"operation_id": opID, "last_state": last, "action": "", "requires_manual": false}
-		switch domain.OperationStatus(last) {
-		case domain.OpPlanned, domain.OpBackedUp:
-			if !dryRun {
-				s.setOpStatus(opID, domain.OpFailed)
-				s.finishOp(opID, domain.OpFailed, "recovered: abandoned")
-			}
-			rec["action"] = "mark_failed"
-		case domain.OpStaged:
-			if !dryRun {
-				s.setOpStatus(opID, domain.OpFailed)
-				s.finishOp(opID, domain.OpFailed, "recovered: staging aborted")
-			}
-			rec["action"] = "mark_failed"
-		case domain.OpApplied:
-			// 有安装记录则补提交；否则需人工（08 §3.1）
-			var cnt int
-			_ = s.DB.QueryRow(`SELECT COUNT(*) FROM installations WHERE id LIKE ?`, "inst-"+opID).Scan(&cnt)
-			if cnt > 0 {
-				if !dryRun {
-					s.setOpStatus(opID, domain.OpCommitted)
-					s.finishOp(opID, domain.OpCommitted, "")
-				}
-				rec["action"] = "complete_commit"
-			} else {
-				rec["requires_manual"] = true
-				rec["action"] = "manual_confirm"
-				rec["reason"] = "applied without installation record; verify target files or rollback from backup"
-			}
-		case domain.OpRecoveryRequired:
-			rec["requires_manual"] = true
-			rec["action"] = "report_only"
-		default:
-			rec["requires_manual"] = true
-			rec["action"] = "report_only"
-		}
-		out = append(out, rec)
-	}
-	return out, nil
-}
-
 // VerifyDrift 检查安装文件漂移（doctor 用）。
 func (s *Service) VerifyDrift() ([]map[string]any, error) {
 	rows, err := s.DB.Query(`SELECT installation_id, relative_path, target_path, installed_sha256, IFNULL(observed_sha256,''), ownership_status FROM installation_files`)

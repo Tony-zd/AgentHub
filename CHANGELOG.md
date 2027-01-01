@@ -11,4 +11,6 @@
 - Asset Registry：Manifest 解析校验（kind: asset）、发现规则、content_hash v1、跨源冲突标记
 - Installer：dry-run / backup / 同卷 staging / apply / post-validate / commit / 边车文件 / rollback / 卸载保护
 - Codex Adapter：探测契约（ENV_UNAVAILABLE 不猜路径）、目标路径解析
+- `asset update`：漂移检查（--confirm）、变更 diff（changed/added/removed）、备份、同卷 staging/apply/post-validate、更新既有 Installation 并重写边车、失败回滚（06 §7）
+- `operation list|info|recover`：操作列表与 journal 重放；recover 按 08 §3.1 判定表执行（mark_failed / complete_commit / rollback_from_backup / write_sidecar / 需人工 exit 9）
 - 测试：错误码契约、枚举状态机、路径、URL scrub、Manifest 哈希、迁移约束、CLI 全流程、故障注入（路径穿越、不可变违规、DB 重建、--yes 越权）

@@ -108,19 +108,112 @@ func newOperationCmd(app *App) *cobra.Command {
 	c.AddCommand(&cobra.Command{
 		Use:   "list",
 		Short: "List operations",
-		RunE: func(cmd *cobra.Command, args []string) error { return notImplemented("operation list") },
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := app.loadConfig()
+			if err != nil {
+				return err
+			}
+			db, err := app.openDB(cfg)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			svc := install.New(db, cfg)
+			ops, err := svc.ListOperations()
+			if err != nil {
+				return err
+			}
+			if app.Printer.JSON {
+				return app.Printer.PrintJSON(NewEnvelope("operation.list", ops))
+			}
+			if len(ops) == 0 {
+				app.Printer.Text("no operations")
+				return nil
+			}
+			for _, o := range ops {
+				app.Printer.Text("%-28s %-10s %-18s %s", o.ID, o.Type, o.Status, o.LastState)
+			}
+			return nil
+		},
 	})
 	c.AddCommand(&cobra.Command{
 		Use:   "info <id>",
-		Short: "Show operation details",
+		Short: "Show operation details (includes journal replay)",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error { return notImplemented("operation info") },
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := app.loadConfig()
+			if err != nil {
+				return err
+			}
+			db, err := app.openDB(cfg)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			svc := install.New(db, cfg)
+			det, err := svc.GetOperation(args[0])
+			if err != nil {
+				return err
+			}
+			if app.Printer.JSON {
+				return app.Printer.PrintJSON(NewEnvelope("operation.info", det))
+			}
+			app.Printer.Text("id:      %s", det.ID)
+			app.Printer.Text("type:    %s", det.Type)
+			app.Printer.Text("status:  %s", det.Status)
+			app.Printer.Text("journal: %s (last state: %s)", det.JournalPath, det.LastState)
+			for _, e := range det.Journal {
+				app.Printer.Text("  #%d %-24s %s -> %s", e.Seq, e.Step, e.StateBefore, e.StateAfter)
+			}
+			return nil
+		},
 	})
-	c.AddCommand(&cobra.Command{
+	var recDryRun bool
+	rec := &cobra.Command{
 		Use:   "recover",
 		Short: "Recover unfinished operations using the journal",
-		RunE: func(cmd *cobra.Command, args []string) error { return notImplemented("operation recover") },
-	})
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := app.loadConfig()
+			if err != nil {
+				return err
+			}
+			db, err := app.openDB(cfg)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			svc := install.New(db, cfg)
+			items, err := svc.Recover(recDryRun)
+			if err != nil {
+				return err
+			}
+			if app.Printer.JSON {
+				return app.Printer.PrintJSON(NewEnvelope("operation.recover", map[string]any{
+					"dry_run": recDryRun, "count": len(items), "items": items,
+				}))
+			}
+			if len(items) == 0 {
+				app.Printer.Text("no unfinished operations to recover")
+				return nil
+			}
+			for _, it := range items {
+				manual := ""
+				if it.RequiresManual {
+					manual = " [manual]"
+				}
+				app.Printer.Text("%s: state=%s action=%s%s - %s", it.OperationID, it.LastState, it.Action, manual, it.Detail)
+			}
+			// 有需人工确认的项时返回退出码 9（RECOVERY_MANUAL_REQUIRED）
+			for _, it := range items {
+				if it.RequiresManual && !recDryRun {
+					return errors.New(errors.CodeRecoveryManual, map[string]any{"operation_id": it.OperationID, "reason": it.Detail})
+				}
+			}
+			return nil
+		},
+	}
+	rec.Flags().BoolVar(&recDryRun, "dry-run", false, "report recovery actions without changing state")
+	c.AddCommand(rec)
 	return c
 }
 

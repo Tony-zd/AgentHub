@@ -11,6 +11,7 @@
 - 测试：意图命令三态语义、URL 信任门禁、`remove` 计划/确认/漂移、`update --all`、`status`/`ls`/`search`、配置发现优先级与关闭开关、自动同步 TTL 与关闭、无参数入口、`confirmDecision` 表驱动单测、错误 hints
 - Windows CLI 安装脚本 `scripts/install-cli.ps1`：把 `bin/agenthub.exe` 安装到 `%LOCALAPPDATA%\Programs\agenthub\agenthub.exe`（稳定位置，不依赖仓库路径）、幂等写入用户 PATH、广播 `WM_SETTINGCHANGE` 并验证安装结果；README / 使用手册同步（构建产物不入库，不再声称附带二进制）
 - `agenthub version` 版本常量与 CHANGELOG 对齐为 `0.2.0`
+- PATH 清理脚本 `scripts/clean-windows-path.ps1`（`-Scope Machine|User`、`-RemovePath`、`-Apply`）：默认只预览；写回前备份到 `%TEMP%`，保留注册表值类型（Machine 的 `REG_EXPAND_SZ` 不展开 `%SystemRoot%` 等变量重写），按展开后路径判重（`%SystemRoot%\system32` 与 `C://WINDOWS//system32` 视为重复，保留首项与原有优先级），写后广播 `WM_SETTINGCHANGE`
 
 ### Changed
 - 根命令无参数行为改为引导/状态总览（此前打印 help）；`agenthub --help` 仍显示完整帮助并区分 Quick commands (intent) 与 Plumbing commands

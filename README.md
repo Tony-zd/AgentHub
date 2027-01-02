@@ -112,6 +112,7 @@ internal/
   infrastructure/             database / journal / lockfile / pathnorm / urlscrub
 scripts/check-go-mod.sh       Go 版本与模块门禁（本地与 CI 共用）
 scripts/install-cli.ps1       Windows 用户级安装脚本（复制到 LOCALAPPDATA、写用户 PATH、广播环境变更、自检）
+scripts/clean-windows-path.ps1 PATH 清理脚本（去空项/语义重复项/指定陈旧目录；默认预览，-Apply 才写并备份）
 .github/workflows/ci.yml      CI：ubuntu 门禁 + ubuntu/windows 双平台测试
 ```
 

@@ -10,6 +10,15 @@ AgentHub 是运行于个人 Windows 设备上的 **AI 资产与工作流管理�
 
 ## 快速开始
 
+Windows 安装 CLI（构建产物不入库，装到稳定的用户级目录，无需管理员）：
+
+```powershell
+go build -o bin/agenthub.exe ./cmd/agenthub
+powershell -ExecutionPolicy Bypass -File scripts\install-cli.ps1   # 复制到 %LOCALAPPDATA%\Programs\agenthub、加入用户 PATH、广播环境变更并自检
+# 新开一个终端后：
+agenthub version
+```
+
 高层意图命令（0.2.0 起，推荐日常使用；旧命令全部保留给脚本与 CI）：
 
 ```text
@@ -102,6 +111,7 @@ internal/
   adapters/agent/             多平台 Adapter 注册表 + 平台 Spec（workbuddy/trae-cn/trae/codebuddy/codex/dsh）
   infrastructure/             database / journal / lockfile / pathnorm / urlscrub
 scripts/check-go-mod.sh       Go 版本与模块门禁（本地与 CI 共用）
+scripts/install-cli.ps1       Windows 用户级安装脚本（复制到 LOCALAPPDATA、写用户 PATH、广播环境变更、自检）
 .github/workflows/ci.yml      CI：ubuntu 门禁 + ubuntu/windows 双平台测试
 ```
 

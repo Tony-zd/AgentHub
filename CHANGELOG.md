@@ -9,6 +9,8 @@
 - 配置就近发现：`--config` > `AGENTHUB_CONFIG` > 向上查找 `.agenthub/config.yaml`（可用 `AGENTHUB_NO_LOCAL_CONFIG=1` 关闭）> 默认路径；`workspace info` 与 `init` 输出/使用同一解析顺序并展示 `config_path/config_source`
 - 自动同步：`search`、`ls --all` 对过期（默认 24h）或未知状态的**已信任已启用**来源自动 sync；`add` 解析失败时强制同步可信来源重试；同步失败只给 warning 不覆盖旧索引；配置项 `sync.auto`（默认 true）、`sync.ttl_hours`（默认 24）
 - 测试：意图命令三态语义、URL 信任门禁、`remove` 计划/确认/漂移、`update --all`、`status`/`ls`/`search`、配置发现优先级与关闭开关、自动同步 TTL 与关闭、无参数入口、`confirmDecision` 表驱动单测、错误 hints
+- Windows CLI 安装脚本 `scripts/install-cli.ps1`：把 `bin/agenthub.exe` 安装到 `%LOCALAPPDATA%\Programs\agenthub\agenthub.exe`（稳定位置，不依赖仓库路径）、幂等写入用户 PATH、广播 `WM_SETTINGCHANGE` 并验证安装结果；README / 使用手册同步（构建产物不入库，不再声称附带二进制）
+- `agenthub version` 版本常量与 CHANGELOG 对齐为 `0.2.0`
 
 ### Changed
 - 根命令无参数行为改为引导/状态总览（此前打印 help）；`agenthub --help` 仍显示完整帮助并区分 Quick commands (intent) 与 Plumbing commands

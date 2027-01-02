@@ -40,15 +40,29 @@ AgentHub 是本地运行的 **AI 资产与工作流控制平面**：登记项目
 
 ## 3. 安装与构建
 
-### 3.1 直接使用
+### 3.1 安装 CLI
 
-仓库已附带构建好的二进制：
+构建产物 `bin/agenthub.exe` 不入库，也不要把仓库目录直接当安装目录（迁移/清理仓库后命令会失效）。构建后执行安装脚本，把 CLI 装到稳定的用户级位置：
 
-```text
-agenthub/bin/agenthub.exe
+```powershell
+go build -o bin/agenthub.exe ./cmd/agenthub
+powershell -ExecutionPolicy Bypass -File scripts\install-cli.ps1
 ```
 
-可以把 `bin` 加入 `PATH`，或直接写全路径调用。验证：
+脚本行为（幂等，不需要管理员权限）：
+
+1. 把 `bin\agenthub.exe` 复制到 `%LOCALAPPDATA%\Programs\agenthub\agenthub.exe`（先写同目录临时文件再原子替换）；
+2. 把该目录加入**用户 PATH**（已存在则跳过，不改系统 PATH）；
+3. 广播 `WM_SETTINGCHANGE`，让之后从资源管理器新开的终端继承新 PATH；
+4. 运行已安装的二进制验证并打印版本。
+
+注意：
+
+- **已经在运行的终端不会自动刷新环境变量**（Windows 不允许外部改写既有进程的环境块），安装后新开一个终端再执行 `agenthub version`；若新终端仍找不到，注销/重启一次或重启资源管理器。
+- 升级时重建 `bin\agenthub.exe` 后重跑同一脚本即可替换安装副本；替换前请关闭正在运行的 `agenthub` 进程（exe 被占用会替换失败并给出提示）。
+- 可选参数：`-Source <agenthub.exe 路径>`、`-InstallDir <目标目录>`。
+
+验证：
 
 ```powershell
 agenthub version

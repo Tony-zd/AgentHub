@@ -17,7 +17,7 @@ import (
 )
 
 // Version 是应用版本（与 schema 版本独立，09 §6）。
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 func newVersionCmd(app *App) *cobra.Command {
 	return &cobra.Command{

@@ -10,6 +10,20 @@ AgentHub 是运行于个人 Windows 设备上的 **AI 资产与工作流管理�
 
 ## 快速开始
 
+高层意图命令（0.2.0 起，推荐日常使用；旧命令全部保留给脚本与 CI）：
+
+```text
+agenthub init                       # 初始化工作区（也可省略 --config，自动向上查找 .agenthub/config.yaml）
+agenthub env list                   # 查看探测到的 Agent 平台
+agenthub add skill-alpha --target workbuddy --scope global   # 注册/信任/同步/安装一步到位（非交互默认只出计划，加 --yes 执行；信任需 --trust 或交互确认）
+agenthub status                     # 安装记录 + 操作汇总 + 治理结论
+agenthub update skill-alpha --yes   # 更新（--all 批量）
+agenthub remove skill-alpha --yes   # 卸载（修改过的文件默认拒绝，--confirm 为保留文件并释放托管）
+agenthub search alpha / ls --all    # 检索（过期可信来源自动同步，sync.auto=false 可关闭）
+```
+
+底层 plumbing 命令：
+
 ```text
 agenthub init
 agenthub project add D:\Projects\ReadKeep --type software
@@ -39,6 +53,7 @@ agenthub doctor
 | 环境 | `env list\|inspect\|doctor`（多平台 Adapter：WorkBuddy / Trae 国内版 / Trae 国际版 / CodeBuddy / Codex 兼容 / DSH 技能） | 已实现 |
 | Workflow | `workflow list\|info\|run`（登记、外部调用、单次 Execute 授权） | 已实现 |
 | 治理 | `governance check\|report` | 已实现 |
+| 意图命令（0.2.0） | `add` `ls` `search` `update` `remove` `status`、无参数引导视图、错误 `hints`、就近配置发现、自动同步（`sync.auto`/`ttl_hours`） | 已实现 |
 | 待补 | `workflow` 的更多 executor；DSH MCP 的 Cordis bundle placement；MCP 配置注释保留（AST 局部写） | 待实现 |
 
 ## 支持的 Agent 平台（Adapter）
@@ -111,7 +126,7 @@ Go 版本策略：`go.mod` 的 `go` 指令是可构建的最低版本；升级�
 
 测试覆盖：错误码退出码契约、枚举与状态迁移、路径规范化、URL scrub、Manifest 校验与哈希、迁移（含部分唯一索引/外键/不可变版本约束）、
 init 幂等与隔离、project 全流程、source 本地仓库同步、资产索引与跨源冲突、安装 dry-run/安装/重复安装冲突、
-修改文件卸载保护（退出码 8）、trust 阻断（退出码 8）、不可变版本违规（退出码 5）、DB 删除后重建与边车保留、`--yes` 不可越权；asset update（dry-run/变更 diff/增删文件/漂移保护）、operation list/info（journal 重放）/recover（判定表与崩溃模拟）；workflow 登记与外部调用（dry-run、未授权 EXECUTE_AUTH_REQUIRED、授权 digest 绑定、执行结果与失败记录；PATH 上的脚本垫片 executor：Windows `.cmd` / POSIX 脚本）；MCP 配置合并（TOML 合并保留用户字段、env 引用不展开、修改保护 exit 8、overwritten 卸载还原）；autocrlf 换行契约（同一提交 CRLF/LF 两种 checkout 的 content_hash 必不同、eol_policy 记录、CRLF 字节原样安装且卸载不误报漂移）；多平台 Adapter（注册表与 Spec、HOME layout 探测、WorkBuddy/Trae/CodeBuddy 文件安装与卸载、JSON `mcpServers` 合并与漂移保护、DSH probe-only 拒绝安装、自动探测回落与未知 target 报错）；workspace restore（合法/非法备份与安全副本）；governance 新检查项（identity_conflict、项目声明漂移、backup_size、真 config 校验）；备份保留策略（按数量/字节清理、保护未结束 operation 的备份）；install 包单测（casefold 冲突、路径逃逸、dry-run）；MCP 配置回滚（--to-operation / --to-version / 回滚到首次安装移除条目）；workflow 缺失 executor 预检（退出码 7 且不产生操作）；environments 快照落库与 governance 的 agent_env 检查；`asset sync` 别名；config_merge 漂移检查无误报；平台适配修正（trae-cn 拆分、CodeBuddy 多候选路径/项目级 `.mcp.json`/JSONC 合并、DSH 技能安装与 MCP 拒绝、mcp_shadowed 治理）；file_tree 回滚重构（不可变快照清单、Git 版本物化增删文件、漂移确认、回滚后可更新/卸载、installation info 快照可回滚标注）；跨进程写锁（持锁拒绝 exit 6、强杀持锁进程后立即释放、config 合并加锁、recover 活跃锁保护、write_locks 治理）；备份收口与轮转（ops/config/db 布局、protect_globs、db/pre-restore 份数、audit_events）。
+修改文件卸载保护（退出码 8）、trust 阻断（退出码 8）、不可变版本违规（退出码 5）、DB 删除后重建与边车保留、`--yes` 不可越权；asset update（dry-run/变更 diff/增删文件/漂移保护）、operation list/info（journal 重放）/recover（判定表与崩溃模拟）；workflow 登记与外部调用（dry-run、未授权 EXECUTE_AUTH_REQUIRED、授权 digest 绑定、执行结果与失败记录；PATH 上的脚本垫片 executor：Windows `.cmd` / POSIX 脚本）；MCP 配置合并（TOML 合并保留用户字段、env 引用不展开、修改保护 exit 8、overwritten 卸载还原）；autocrlf 换行契约（同一提交 CRLF/LF 两种 checkout 的 content_hash 必不同、eol_policy 记录、CRLF 字节原样安装且卸载不误报漂移）；多平台 Adapter（注册表与 Spec、HOME layout 探测、WorkBuddy/Trae/CodeBuddy 文件安装与卸载、JSON `mcpServers` 合并与漂移保护、DSH probe-only 拒绝安装、自动探测回落与未知 target 报错）；workspace restore（合法/非法备份与安全副本）；governance 新检查项（identity_conflict、项目声明漂移、backup_size、真 config 校验）；备份保留策略（按数量/字节清理、保护未结束 operation 的备份）；install 包单测（casefold 冲突、路径逃逸、dry-run）；MCP 配置回滚（--to-operation / --to-version / 回滚到首次安装移除条目）；workflow 缺失 executor 预检（退出码 7 且不产生操作）；environments 快照落库与 governance 的 agent_env 检查；`asset sync` 别名；config_merge 漂移检查无误报；平台适配修正（trae-cn 拆分、CodeBuddy 多候选路径/项目级 `.mcp.json`/JSONC 合并、DSH 技能安装与 MCP 拒绝、mcp_shadowed 治理）；file_tree 回滚重构（不可变快照清单、Git 版本物化增删文件、漂移确认、回滚后可更新/卸载、installation info 快照可回滚标注）；跨进程写锁（持锁拒绝 exit 6、强杀持锁进程后立即释放、config 合并加锁、recover 活跃锁保护、write_locks 治理）；备份收口与轮转（ops/config/db 布局、protect_globs、db/pre-restore 份数、audit_events）。0.1.2 缺陷回归（同内容新提交幂等同步、多版本单行列表/冲突、project_id 解析与治理 MCPSpecOf 修复、卸载拒绝无残留 Operation、多资产安装根隔离、边车按资产隔离/卸载清理、空目录清理）；0.2.0 体验（错误 hints、add/remove/update/status/ls/search 意图命令三态语义、URL 信任门禁 `--trust`、配置就近发现与 `AGENTHUB_CONFIG`/`AGENTHUB_NO_LOCAL_CONFIG`、自动同步 TTL、无参数引导）。
 
 ## 许可
 

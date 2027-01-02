@@ -194,7 +194,9 @@ type Error struct {
 	Code    Code           `json:"code"`
 	Message string         `json:"message"`
 	Details map[string]any `json:"details,omitempty"`
-	cause   error
+	// Hints 是面向用户的下一步建议（由 CLI 层按错误码与 details 生成，不进入领域层逻辑）。
+	Hints []string `json:"hints,omitempty"`
+	cause error
 }
 
 func (e *Error) Error() string {

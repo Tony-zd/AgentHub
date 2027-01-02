@@ -28,6 +28,7 @@ type Config struct {
 	Sources       []SourceConfig  `yaml:"sources"`
 	Agents        AgentsConfig    `yaml:"agents"`
 	Security      SecurityConfig  `yaml:"security"`
+	Sync          SyncConfig      `yaml:"sync,omitempty"`
 
 	// Dir 是配置目录（即 config.yaml 所在目录），运行时注入，不参与 YAML 序列化。
 	Dir string `yaml:"-"`
@@ -320,6 +321,30 @@ func (c *Config) BackupPreRestoreKeep() int {
 		return *c.Security.BackupPreRestoreKeep
 	}
 	return 3
+}
+
+// SyncConfig 控制读命令/意图命令的自动同步行为。
+type SyncConfig struct {
+	// Auto 为 true（默认）时，search / ls --all 与 add 解析失败会自动同步过期或未知状态的已信任来源。
+	Auto *bool `yaml:"auto,omitempty"`
+	// TTLHours 是自动同步的过期阈值（小时），默认 24。
+	TTLHours *int `yaml:"ttl_hours,omitempty"`
+}
+
+// SyncAuto 返回是否启用自动同步（默认 true）。
+func (c *Config) SyncAuto() bool {
+	if c != nil && c.Sync.Auto != nil {
+		return *c.Sync.Auto
+	}
+	return true
+}
+
+// SyncTTL 返回自动同步的过期阈值（默认 24h）。
+func (c *Config) SyncTTL() time.Duration {
+	if c != nil && c.Sync.TTLHours != nil && *c.Sync.TTLHours > 0 {
+		return time.Duration(*c.Sync.TTLHours) * time.Hour
+	}
+	return 24 * time.Hour
 }
 
 // LockTimeout 返回跨进程写锁等待超时：配置 lock_timeout_ms 优先，环境变量 AGENTHUB_LOCK_TIMEOUT_MS 可覆盖（便于测试），默认 5s。

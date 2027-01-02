@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (2027-01-02)
+
+### Added
+- 意图命令（porcelain，旧 plumbing 命令行为保持不变）：`agenthub add <asset-id | git-url>`（解析/注册/同步/信任/安装一步完成；非 TTY 默认只输出 plan 并提示 `--yes`，交互模式 plan+确认；已安装同资产走更新语义或输出 up-to-date；多来源歧义退出码 5 并列出候选）、`agenthub remove <asset-id>`（plan/确认，修改文件交互可确认“保留并释放”）、`agenthub update [asset-id] [--all]`、`agenthub status`（安装记录 + 操作汇总 + 治理结论）、`agenthub ls [--all]`、`agenthub search [query]`、无参数 `agenthub`（未初始化给 3 步引导；已初始化输出状态总览）
+- 安全约束：`--yes` 从不授予来源信任；URL 流程必须先交互确认或显式 `--trust`，非交互拒绝并返回 `SECURITY_BLOCKED`（退出码 8），新注册但未获信任的来源会被移除（不留 pending 状态）
+- 错误 `hints`：JSON 信封 `error.hints` 与文本模式 `hint:` 行（CLI 层按错误码与 details 生成：漂移保护、未信任来源、多来源歧义、环境不可用、不可变违规、Execute 授权 digest、写锁冲突、回滚不可用等）；不改变既有错误码与退出码
+- 配置就近发现：`--config` > `AGENTHUB_CONFIG` > 向上查找 `.agenthub/config.yaml`（可用 `AGENTHUB_NO_LOCAL_CONFIG=1` 关闭）> 默认路径；`workspace info` 与 `init` 输出/使用同一解析顺序并展示 `config_path/config_source`
+- 自动同步：`search`、`ls --all` 对过期（默认 24h）或未知状态的**已信任已启用**来源自动 sync；`add` 解析失败时强制同步可信来源重试；同步失败只给 warning 不覆盖旧索引；配置项 `sync.auto`（默认 true）、`sync.ttl_hours`（默认 24）
+- 测试：意图命令三态语义、URL 信任门禁、`remove` 计划/确认/漂移、`update --all`、`status`/`ls`/`search`、配置发现优先级与关闭开关、自动同步 TTL 与关闭、无参数入口、`confirmDecision` 表驱动单测、错误 hints
+
+### Changed
+- 根命令无参数行为改为引导/状态总览（此前打印 help）；`agenthub --help` 仍显示完整帮助并区分 Quick commands (intent) 与 Plumbing commands
+
 ## 0.1.2 (2027-01-02)
 
 ### Fixed

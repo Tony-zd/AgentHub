@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -25,9 +26,11 @@ type GlobalFlags struct {
 
 // App 是 CLI 运行的上下文容器。
 type App struct {
-	Flags   GlobalFlags
-	Printer *Printer
-	Cfg     *config.Config
+	Flags        GlobalFlags
+	Printer      *Printer
+	Cfg          *config.Config
+	ConfigSource string // flag | env | local | default
+	ConfigPath   string
 }
 
 // NewRootCmd 构建 agenthub 根命令（08 §3 命令树）。
@@ -36,12 +39,16 @@ func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "agenthub",
 		Short:         "AgentHub — Personal AI Workspace Manager",
-		Long:          "AgentHub 管理个人项目、AI 资产来源与受控的资产安装生命周期。",
+		Long:          "AgentHub 管理个人项目、AI 资产来源与受控的资产安装生命周期。\n\nQuick commands (intent):\n  add <id|url>     register/trust/sync as needed and install in one step\n  ls               list installed assets (--all: all indexed assets)\n  search [query]   search assets (auto-syncs stale trusted sources)\n  update [id]      update one installed asset (--all for every installed asset)\n  remove <id>      uninstall an asset\n  status           installations, operations and governance summary\n  doctor           workspace / environment health check\n\nPlumbing commands (scripts & CI): asset, installation, operation, env, project, workflow, workspace, governance.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			app.Printer = NewPrinter(app.Flags.Output == "json")
 			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// 无参数入口：未初始化 → 3 步引导；已初始化 → 状态总览与下一步建议
+			return runNoArgView(app)
 		},
 	}
 	pf := root.PersistentFlags()
@@ -52,7 +59,7 @@ func NewRootCmd() *cobra.Command {
 	pf.BoolVar(&app.Flags.Verbose, "verbose", false, "verbose diagnostics to stderr")
 	pf.BoolVar(&app.Flags.Yes, "yes", false, "skip interactive confirmation (never skips safety checks)")
 
-	root.AddCommand(
+	cmds := []*cobra.Command{
 		newInitCmd(app),
 		newVersionCmd(app),
 		newWorkspaceCmd(app),
@@ -63,8 +70,10 @@ func NewRootCmd() *cobra.Command {
 		newOperationCmd(app),
 		newEnvCmd(app),
 		newGovernanceCmd(app),
-		newWorkflowCmd(app),
-	)
+	}
+	cmds = append(cmds, newIntentCommands(app)...)
+	cmds = append(cmds, newWorkflowCmd(app))
+	root.AddCommand(cmds...)
 	return root
 }
 
@@ -73,6 +82,8 @@ func Execute() int {
 	root := NewRootCmd()
 	if err := root.ExecuteContext(context.Background()); err != nil {
 		ae := errors.From(err)
+		// 报错自带下一步建议（CLI 层按错误码与 details 生成，不改变错误码与退出码）
+		ae.Hints = hintsFor(ae, nonFlagArgs(os.Args[1:]))
 		// JSON 模式：把错误信封写到 stdout，便于脚本解析
 		if isJSONMode(root) {
 			// 尝试拿命令名
@@ -87,6 +98,9 @@ func Execute() int {
 			if len(ae.Details) > 0 {
 				fmt.Fprintf(os.Stderr, "details: %v\n", ae.Details)
 			}
+			for _, h := range ae.Hints {
+				fmt.Fprintf(os.Stderr, "hint: %s\n", h)
+			}
 		}
 		return int(ae.ExitCode())
 	}
@@ -98,15 +112,73 @@ func isJSONMode(root *cobra.Command) bool {
 	return err == nil && out == "json"
 }
 
-// loadConfig 按 --config / 默认路径加载配置；未初始化时返回错误。
-func (a *App) loadConfig() (*config.Config, error) {
-	path := a.Flags.Config
-	if path == "" {
-		p, err := config.DefaultConfigPath()
-		if err != nil {
-			return nil, errors.Wrap(errors.CodeConfigInvalid, map[string]any{"path": "", "reason": err.Error()}, err)
+// nonFlagArgs 提取命令行里的非 flag 参数（跳过全局 flag 及其值），供 hints 判断当前命令。
+func nonFlagArgs(args []string) []string {
+	valueFlags := map[string]bool{"--config": true, "--workspace": true, "--output": true}
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if valueFlags[a] {
+			i++
+			continue
 		}
-		path = p
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// resolveConfigPath 解析配置路径与来源：--config(flag) > AGENTHUB_CONFIG(env) >
+// 向上查找 .agenthub/config.yaml(local，可用 AGENTHUB_NO_LOCAL_CONFIG=1 关闭) > 默认路径(default)。
+func resolveConfigPath(flagPath string) (path, source string) {
+	if strings.TrimSpace(flagPath) != "" {
+		return flagPath, "flag"
+	}
+	if e := strings.TrimSpace(os.Getenv("AGENTHUB_CONFIG")); e != "" {
+		return e, "env"
+	}
+	if p := findLocalConfig(); p != "" {
+		return p, "local"
+	}
+	p, err := config.DefaultConfigPath()
+	if err != nil {
+		return "", "default"
+	}
+	return p, "default"
+}
+
+// findLocalConfig 从当前目录向上查找最近的 .agenthub/config.yaml（类似 git 找 .git）。
+func findLocalConfig() string {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("AGENTHUB_NO_LOCAL_CONFIG"))); v == "1" || v == "true" || v == "yes" {
+		return ""
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for i := 0; i < 64; i++ {
+		cand := filepath.Join(dir, ".agenthub", "config.yaml")
+		if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
+			return cand
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+	return ""
+}
+
+// loadConfig 按 --config / AGENTHUB_CONFIG / 就近 .agenthub / 默认路径加载配置；未初始化时返回错误。
+func (a *App) loadConfig() (*config.Config, error) {
+	path, source := resolveConfigPath(a.Flags.Config)
+	a.ConfigSource = source
+	a.ConfigPath = path
+	if path == "" {
+		return nil, errors.Wrap(errors.CodeConfigInvalid, map[string]any{"path": "", "reason": "cannot resolve config path"}, nil)
 	}
 	c, err := config.Load(path)
 	if err != nil {

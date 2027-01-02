@@ -1,6 +1,6 @@
 # AgentHub 使用手册
 
-适用版本：**0.1.0**（CLI：`agenthub`）。平台：Windows 优先（PowerShell / CMD 均可，Git Bash 亦可）。
+适用版本：**0.2.0**（CLI：`agenthub`）。平台：Windows 优先（PowerShell / CMD 均可，Git Bash 亦可）。
 
 AgentHub 是本地运行的 **AI 资产与工作流控制平面**：登记项目、接入多个 Git 资产源、索引 Skill / MCP / Workflow 等资产，并把资产**托管式**安装到 Agent 平台目录，同时记录文件所有权与操作日志。
 
@@ -77,6 +77,35 @@ agenthub --config D:\tmp\agenthub-try\config.yaml asset source add s1 --url http
 ```
 
 `--config` 显式指定时，`agenthub.db`、`cache/`、`backups/`、`staging/`、`logs/`、`operations/`、`workspace/` 全部落在该配置目录下。
+
+---
+
+### 3.4 快速路径：意图命令（0.2.0 起）
+
+日常使用推荐顶层意图命令（旧命令全部保留，脚本/CI 行为不变）：
+
+```text
+agenthub init
+agenthub env list
+agenthub add skill-alpha --target workbuddy --scope global      # 非交互默认只出计划；加 --yes 执行
+agenthub add https://gitee.com/you/personal-ai-assets.git --trust --yes
+agenthub status
+agenthub update skill-alpha --yes        # 或 agenthub update --all --yes
+agenthub remove skill-alpha --yes        # 修改过的文件需再加 --confirm（保留文件并释放托管）
+agenthub search quality
+agenthub ls --all
+```
+
+要点：
+
+- **`add <asset-id | git-url>`**：未找到资产时自动同步已信任来源后重试；已安装同资产则走更新语义或输出 `up_to_date`。URL 形式要求仓库内只有一个资产，多资产仓库请用 `agenthub add <asset-id> --source <id>`。
+- **确认三态**：TTY 交互（打印 plan → `Proceed? [y/N]`）／非 TTY 或 `--output json`（**只打印 plan，不写盘**，warning 提示加 `--yes`）／`--yes`（跳过询问直接执行，安全校验照旧）／`--dry-run`（任何环境都只出 plan）。
+- **信任门禁**：`--yes` **不会**授予来源信任；新来源必须交互确认或显式 `--trust`，否则返回 `SECURITY_BLOCKED`（退出码 8），新注册但未获信任的来源会被移除（不留 pending 状态）。
+- **`remove`**：非 TTY 无 `--yes` 只打印计划；交互模式遇到用户修改过的文件会询问是否“保留并释放（release）”后继续；非交互需显式 `--confirm`。
+- **自动同步**：`search`、`ls --all` 会对“已启用 + 已信任”且超过 `sync.ttl_hours`（默认 24）未同步的来源自动 sync，失败只 warning、不覆盖旧索引；`config.yaml` 可设 `sync.auto: false` 关闭。
+- **错误提示**：JSON 信封新增 `error.hints`，文本模式在 `error/details` 后打印 `hint:` 行（如漂移保护→`--confirm`、未信任→`asset source trust`、多来源歧义→逐候选 `--source`、Execute 授权→带 digest 的完整命令）。
+- **配置发现**：配置路径解析顺序 `--config` > 环境变量 `AGENTHUB_CONFIG` > 从当前目录向上查找 `.agenthub/config.yaml`（设置 `AGENTHUB_NO_LOCAL_CONFIG=1` 可关闭）> 默认 `%USERPROFILE%\.agenthub\config.yaml`；`workspace info` 输出 `config_path` / `config_source`（`flag|env|local|default`）。
+- **无参数入口**：`agenthub` 未初始化时输出 3 步引导；已初始化时等价 `agenthub status`。
 
 ---
 
@@ -243,10 +272,14 @@ agenthub doctor
 
 | 命令 | 说明 |
 |---|---|
+| `agenthub add <asset-id \| git-url> [--source] [--target] [--scope] [--project] [--version] [--trust] [--confirm] [--dry-run] [--yes]` | 意图命令：一步完成解析/注册/同步/信任/安装（见 §3.4） |
+| `agenthub remove <asset-id> [--confirm] [--dry-run] [--yes]` | 意图命令：卸载（默认只出计划；确认语义见 §3.4） |
+| `agenthub update [asset-id] [--all] [--dry-run] [--confirm] [--yes]` | 意图命令：更新单个或全部已安装资产 |
+| `agenthub status` / `ls [--all]` / `search [query]` | 状态总览 / 已安装列表 / 资产检索（自动同步过期可信来源） |
 | `agenthub asset list` / `search [query]` / `info <id>` / `validate` | 索引查询与 Manifest 校验 |
 | `agenthub asset install <id> [--source] [--target] [--scope global\|project] [--project <path>] [--version] [--dry-run] [--force-take-ownership] [--target-path <dir>] [--config-path <file>]` | 托管安装（`--target-path` / `--config-path` 为显式覆盖，主要用于测试或自定义位置） |
 | `agenthub asset update <id> [--source] [--version] [--dry-run] [--confirm]` | 更新到指定版本（默认最新）；用户改过文件需 `--confirm` |
-| `agenthub asset uninstall <id> [--confirm]` | 卸载；用户改过的托管文件默认拒绝（退出码 8），`--confirm` 才删除 |
+| `agenthub asset uninstall <id> [--confirm]` | 卸载；用户改过的托管文件默认拒绝（退出码 8，且不产生残留 Operation），`--confirm` 才继续（**保留文件并释放托管，不是删除**） |
 | `agenthub asset rollback <id> [--to-operation <op>] [--to-version <v>] [--confirm]` | 回滚到指定历史快照（不可变快照清单寻址）；当前托管文件被修改时需 `--confirm` |
 | `agenthub installation list` / `info <id>` | 查看安装记录（`info` 接受 installation id 或 asset id） |
 | `agenthub operation list` / `info <id>` | 操作列表与 journal 重放（step → before/after） |
@@ -443,7 +476,7 @@ agenthub governance check --output json
 | `RECOVERY_MANUAL_REQUIRED` | 未完成操作无法自动判定 | 看 `operation info <id>` 的 journal，再人工处理；`operation recover --dry-run` 先预演 |
 | `DB_MIGRATION_FAILED` | 数据库损坏或迁移失败 | 用 `workspace restore --from backups/db/agenthub-backup-<ts>.db` 恢复 |
 
-所有命令加 `--output json` 返回统一信封；错误时 `error.code` / `error.exit_code` / `error.details` 可用于脚本判断。
+所有命令加 `--output json` 返回统一信封；错误时 `error.code` / `error.exit_code` / `error.details` 可用于脚本判断，`error.hints`（可能缺省）给出下一步建议；文本模式以 `hint:` 行输出同样内容。
 
 ---
 

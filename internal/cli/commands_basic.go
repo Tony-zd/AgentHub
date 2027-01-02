@@ -46,20 +46,22 @@ func newInitCmd(app *App) *cobra.Command {
 		Use:   "init",
 		Short: "Initialize the AgentHub workspace and configuration",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// 01 §7 部署目录
-			home, err := config.HomeDir()
-			if err != nil {
-				return err
-			}
-			dir := filepath.Join(home, ".agenthub")
-			cfgPath := filepath.Join(dir, "config.yaml")
-			if app.Flags.Config != "" {
-				cfgPath = app.Flags.Config
-				if abs, err := filepath.Abs(cfgPath); err == nil {
-					cfgPath = abs
+			// 01 §7 部署目录；配置路径与其它命令共用同一解析顺序（flag > env > local > default）
+			cfgPath, cfgSource := resolveConfigPath(app.Flags.Config)
+			if cfgPath == "" {
+				home, herr := config.HomeDir()
+				if herr != nil {
+					return herr
 				}
-				dir = filepath.Dir(cfgPath)
+				cfgPath = filepath.Join(home, ".agenthub", "config.yaml")
+				cfgSource = "default"
 			}
+			if abs, aerr := filepath.Abs(cfgPath); aerr == nil {
+				cfgPath = abs
+			}
+			dir := filepath.Dir(cfgPath)
+			app.ConfigSource = cfgSource
+			app.ConfigPath = cfgPath
 			// 已存在且非 --force：保持幂等，不破坏配置（PRD §8 验收）
 			existed := false
 			if _, err := os.Stat(cfgPath); err == nil {
@@ -143,10 +145,12 @@ func newWorkspaceCmd(app *App) *cobra.Command {
 			}
 			paths := c.ResolvedPaths()
 			data := map[string]any{
-				"workspace_id": c.Workspace.ID,
-				"name":         c.Workspace.Name,
-				"root":         app.resolveWorkspaceRoot(c),
-				"config_dir":   c.Dir,
+				"workspace_id":  c.Workspace.ID,
+				"name":          c.Workspace.Name,
+				"root":          app.resolveWorkspaceRoot(c),
+				"config_dir":    c.Dir,
+				"config_path":   app.ConfigPath,
+				"config_source": app.ConfigSource,
 				"paths": map[string]string{
 					"database":     paths.Database,
 					"source_cache": paths.SourceCache,
@@ -164,6 +168,7 @@ func newWorkspaceCmd(app *App) *cobra.Command {
 			app.Printer.Text("Workspace: %s (%s)", c.Workspace.Name, c.Workspace.ID)
 			app.Printer.Text("root: %s", app.resolveWorkspaceRoot(c))
 			app.Printer.Text("config directory: %s", c.Dir)
+			app.Printer.Text("config source: %s (%s)", app.ConfigSource, app.ConfigPath)
 			app.Printer.Text("database: %s", paths.Database)
 			app.Printer.Text("sources: %d, agents: %v", len(c.Sources), c.Agents.Enabled)
 			return nil

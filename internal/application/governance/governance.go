@@ -199,6 +199,13 @@ func (s *Service) Check() (*Report, error) {
 			projectPath := ""
 			if m.scope == string(domain.ScopeProject) && m.projectID != "" {
 				_ = s.DB.QueryRow(`SELECT path FROM projects WHERE id=?`, m.projectID).Scan(&projectPath)
+				if projectPath == "" {
+					// 兼容历史数据：旧版本把项目路径直接写进 installations.project_id
+					var legacyID string
+					if err := s.DB.QueryRow(`SELECT id FROM projects WHERE lower(path)=lower(?)`, m.projectID).Scan(&legacyID); err == nil {
+						projectPath = m.projectID
+					}
+				}
 			}
 			eff, eerr := ad.ConfigTarget(m.scope, projectPath)
 			if eerr != nil {
@@ -212,7 +219,7 @@ func (s *Service) Check() (*Report, error) {
 				continue
 			}
 			if m.agentID == "codebuddy" && m.scope == string(domain.ScopeProject) && projectPath != "" {
-				section, _ := agent.MCPSpecOf(m.agentID)
+				_, section := agent.MCPSpecOf(m.agentID)
 				if codebuddyLocalShadows(projectPath, section, m.relPath) {
 					add("mcp_shadowed_"+m.asset, false, "overridden by local scope in ~/.codebuddy.json projects[].mcpServers")
 					continue
@@ -319,16 +326,22 @@ func (s *Service) sidecarsPresent() bool {
 		if r.placement == string(domain.PlacementConfigMerge) {
 			var rel string
 			_ = s.DB.QueryRow(`SELECT relative_path FROM installation_files WHERE installation_id=? LIMIT 1`, r.id).Scan(&rel)
-			section, _ := agent.MCPSpecOf(r.agentID)
+			_, section := agent.MCPSpecOf(r.agentID)
 			server := strings.TrimPrefix(rel, section+".")
 			name := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "_").Replace(server)
 			p = filepath.Join(filepath.Dir(r.target), ".agenthub-mcp-"+name+".json")
 		} else {
-			dir := r.target
-			if st, err := os.Stat(dir); err == nil && !st.IsDir() {
-				dir = filepath.Dir(dir)
+			var targets []string
+			if rowsT, terr := s.DB.Query(`SELECT target_path FROM installation_files WHERE installation_id=?`, r.id); terr == nil {
+				for rowsT.Next() {
+					var t string
+					if rowsT.Scan(&t) == nil {
+						targets = append(targets, t)
+					}
+				}
+				rowsT.Close()
 			}
-			p = filepath.Join(dir, ".agenthub-installation.json")
+			p = install.SidecarPathForFiles(r.target, targets)
 		}
 		if _, err := os.Stat(p); err != nil {
 			all = false

@@ -31,7 +31,7 @@ AgentHub 是本地运行的 **AI 资产与工作流控制平面**：登记项目
 | `dsh` | `~/.dsh/skills/<id>/SKILL.md`（项目级 `<项目>/.dsh/skills`；默认热监听，无需重启） | 无文件式 MCP：由 Cordis configuration-only bundle 提供（`@deepseek-ai/dsh-mcp-client`） | — | 技能已核实可用；MCP 安装返回 `ENV_UNAVAILABLE` |
 
 - `--target` 解析顺序：`--target` 显式指定 → `config.yaml` 的 `defaults.agent` → 自动探测第一个「已探测且非 probe-only」的平台，优先级 `workbuddy > trae-cn > trae > codebuddy > codex > dsh`。
-- 项目级技能目录：`<项目>/.workbuddy/skills`、`<项目>/.trae/skills`、`<项目>/.codebuddy/skills`、`<项目>/.dsh/skills`。
+- 项目级技能目录：`<项目>/.workbuddy/skills`、`<项目>/.trae/skills`、`<项目>/.codebuddy/skills`、`<项目>/.dsh/skills`；`--scope project` 需先用 `project add <路径>` 登记项目（`--project` 传项目路径或项目 ID，安装记录保存项目 ID）。同一平台技能根下可并存多个资产：每个资产安装到 `<技能根>/<assetID>/`，安装记录 `target_path`、边车与写锁均按资产目录隔离。
 - **CodeBuddy 项目级 MCP 首次连接需要用户审批**（交互弹窗；非交互模式需 `--settings '{"enabledMcpjsonServers":["<server>"]}'`）。**Trae 项目级 MCP 默认关闭**，需用户在 Trae「设置 > MCP」打开项目级 MCP 开关后 `.trae/mcp.json` 才会生效。安装结果会附带对应 warning。
 - `governance check` 的 `mcp_shadowed_<asset>` 会检查：托管条目是否写在客户端实际读取的生效文件；CodeBuddy 的 LOCAL 作用域（`~/.codebuddy.json` 的 `projects.<path>.mcpServers`）是否覆盖同名 server。
 - 测试/自定义注入环境变量：`AGENTHUB_<PLATFORM>_SKILLS_OVERRIDE`、`AGENTHUB_<PLATFORM>_CONFIG_OVERRIDE`、`AGENTHUB_<PLATFORM>_HOME_OVERRIDE`（平台标识非字母数字转下划线，如 `AGENTHUB_TRAE_CN_...`；`AGENTHUB_CODEX_SKILLS_OVERRIDE` 兼容保留）。
@@ -351,7 +351,7 @@ MCP 配置合并的备份统一落在工作区 `<backups>/config/<opID>.toml|.js
 
 ### 7.4 卸载 / 更新 / 回滚
 
-- **卸载**：只删除该安装记录中、且哈希仍等于 `installed_sha256` 的文件；用户修改过的文件会拒绝并返回 `SECURITY_BLOCKED`（退出码 8），`--confirm` 才继续。`write_mode=overwritten` 的 MCP 条目在卸载时还原用户原条目（备份可用时）。
+- **卸载**：只删除该安装记录中、且哈希仍等于 `installed_sha256` 的文件；用户修改过的文件会拒绝并返回 `SECURITY_BLOCKED`（退出码 8，且不会留下未完成 Operation）。`--confirm` 才继续，但注意：**`--confirm` 不会删除被修改的文件，而是将其“释放（release）”——保留磁盘文件、解除托管并清除其在 AgentHub 的安装记录**。`write_mode=overwritten` 的 MCP 条目在卸载时还原用户原条目（备份可用时）。卸载后属于本安装的边车 `.agenthub-installation.json` 会被清理，清空后的资产目录也会一并移除。
 - **更新**：先做漂移检查，输出 `changed / added / removed` 差异；同版本同修订直接 `up_to_date`；新文件若命中其它安装占用仍按冲突拒绝；失败会还原旧文件并回退 Installation 状态。
 - **回滚（file_tree）**：每次成功 install / update / rollback 提交后写入不可变快照清单 `<backups>/snapshots/<op-id>.json`（版本、revision、完整文件清单）。回滚寻址：`--to-operation <op>` 回到该操作提交完成后的目标状态；`--to-version <v>` 回到曾安装过的指定版本；留空回到当前状态之前的上一个成功快照。执行时按目标 Git commit 物化完整文件集（恢复被删文件、移除新增文件），复用更新引擎（备份/同卷 staging/写后校验/更新既有 Installation 并保持 `installed`/重写边车与快照）。回滚前做漂移检查：当前托管文件被修改时必须加 `--confirm`，否则 `SECURITY_BLOCKED`（退出码 8）。目标快照不可物化时返回 `ROLLBACK_SNAPSHOT_UNAVAILABLE`（退出码 6）并列出可用快照。`installation info` 的 `snapshots` 字段标注每个快照是否可回滚。
 - **回滚（config_merge）**：`--to-operation <op>` 读取该次写入前的配置备份（`<backups>/config/<op>.<ext>`）恢复托管键；`--to-version <v>` 查找 `from_version=v` 的最近一次更新并用其备份；留空回到最近一次更新的上一版。只替换 `<section>.<server>` 的 `command` / `args` / `env`，其它 server 与自定义字段保留。条目仍在时 Installation 保持 `installed` 并把版本/托管哈希回退到目标版本（回滚后仍可 update / uninstall）；仅当条目被整体移除时才置 `rolled_back`。

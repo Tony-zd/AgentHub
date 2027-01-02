@@ -38,8 +38,8 @@ func TestWriteLockBlocksConcurrentInstall(t *testing.T) {
 	t.Setenv("AGENTHUB_LOCK_TIMEOUT_MS", "200")
 	cfgPath := prepareWorkspace(t, dir)
 
-	lockPath := targetLockPathForTest(t, dir, targetRoot)
-	held, err := lockfile.Acquire(lockPath, lockfile.Info{OperationID: "other-process-op", Target: targetRoot}, time.Second)
+	lockPath := targetLockPathForTest(t, dir, filepath.Join(targetRoot, "skill-alpha"))
+	held, err := lockfile.Acquire(lockPath, lockfile.Info{OperationID: "other-process-op", Target: filepath.Join(targetRoot, "skill-alpha")}, time.Second)
 	if err != nil {
 		t.Fatalf("hold lock: %v", err)
 	}

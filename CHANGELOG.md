@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.2 (2027-01-02)
+
+### Fixed
+- 资产版本不可变判定改为按内容比较（`content_hash` + `manifest_hash`）：仓库新增与资产无关的提交不再误报 `ASSET_VERSION_IMMUTABLE_VIOLATION`；同版本内容变化仍拒绝（退出码 5）；内容一致的幂等同步会刷新该版本 `revision/commit_sha` 以保持 Git 对象可达
+- `asset list / search / info` 每个 `(asset, source)` 只返回最新版本一行；跨源冲突按 distinct `source_id` 判定（同源多版本不再误标 `[CONFLICT]`）；`governance asset_index` 计数恢复为资产数
+- `--scope project` 安装时把 `--project`（路径或 ID）解析为已登记项目 ID 写入 `installations.project_id`（未登记报错并提示 `project add`）；治理检查兼容历史把路径写入 `project_id` 的数据
+- 修复治理检查 `mcp_shadowed_*` 与 `sidecar` 在项目级 config_merge 下误报：`MCPSpecOf` 返回值顺序（`format, section`）使用错误
+- 被安全策略拒绝的卸载不再残留 `planned` Operation：漂移检查前移到创建 Operation 之前
+- 多资产可在同一平台技能根下并存：`installations.target_path` 改为资产安装根 `<技能根>/<assetID>/`（修复第二个资产安装触发 `ux_installation_active` 唯一索引冲突）；写锁、边车、装卸寻址同步按资产目录隔离
+- file_tree 边车从共享技能根移至各资产目录（`<资产目录>/.agenthub-installation.json`），多资产互不覆盖；卸载时清理属于本安装的边车并移除清空后的资产目录
+- 回滚/更新删除新增文件后清理其遗留的空目录（如 `refs/`）
+- 文档：明确 `asset uninstall --confirm` 对用户修改过的文件是“保留并释放托管（release）”，不是删除
+
 ## 0.1.1 (2027-01-02)
 
 ### Added

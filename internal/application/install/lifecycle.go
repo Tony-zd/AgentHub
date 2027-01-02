@@ -518,7 +518,11 @@ func (s *Service) commit(plan *Plan, opt Options, opID string) (string, error) {
 		"scope": plan.Scope, "placement": plan.Placement, "target_agent": plan.TargetAgent,
 		"files": plan.Files,
 	}
-	if err := writeSidecar(plan.TargetPath, sidecar); err != nil {
+	targets := make([]string, 0, len(plan.Files))
+	for _, f := range plan.Files {
+		targets = append(targets, f.TargetPath)
+	}
+	if err := writeSidecarFile(SidecarPathForFiles(plan.TargetPath, targets), sidecar); err != nil {
 		// 边车失败不回滚已完成安装，但记录（doctor 会报 SIDECAR_MISSING）
 	}
 	mirrorDir := filepath.Join(s.Cfg.ResolvedPaths().Backups, "installations")
@@ -527,21 +531,6 @@ func (s *Service) commit(plan *Plan, opt Options, opID string) (string, error) {
 	// 不可变安装快照清单（回滚寻址与备份引用保护用）
 	_ = writeSnapshotManifest(s.Cfg.ResolvedPaths().Backups, buildSnapshotManifest(ws, instID, opID, plan, nil))
 	return instID, nil
-}
-
-// writeSidecar 在目标安装根目录写只读边车 .agenthub-installation.json（06 §12）。
-// Windows 下只读属性文件再次写入会 ACCESS_DENIED：写前先去掉只读属性。
-func writeSidecar(targetRoot string, payload map[string]any) error {
-	if targetRoot == "" {
-		return nil
-	}
-	// 边车放在目标根目录的父级（若目标是单个目录）或目标目录自身
-	dir := targetRoot
-	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
-		dir = filepath.Dir(dir)
-	}
-	p := filepath.Join(dir, ".agenthub-installation.json")
-	return writeSidecarFile(p, payload)
 }
 
 // writeSidecarFile 写边车文件（先解除只读属性，再写 0o444）。

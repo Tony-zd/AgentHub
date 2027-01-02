@@ -342,6 +342,9 @@ func TestCodeBuddyProjectJSONC(t *testing.T) {
 
 	proj := filepath.Join(dir, "proj")
 	os.MkdirAll(proj, 0o755)
+	if out, code := runCLI(t, cfgPath, "--output", "json", "project", "add", proj, "--type", "software"); code != 0 {
+		t.Fatalf("project add exit=%d out=%s", code, out)
+	}
 	cfgFile := filepath.Join(proj, ".mcp.json")
 	orig := `// project mcp config (JSONC)
 {
@@ -379,8 +382,23 @@ func TestCodeBuddyProjectJSONC(t *testing.T) {
 	if _, ok := ms["filesystem"]; !ok {
 		t.Errorf("managed server missing: %v", ms)
 	}
+	// 项目级 MCP 安装后治理检查不得误报 mcp_shadowed / sidecar（问题 3/4 回归）
+	outGov, _ := runCLI(t, cfgPath, "--output", "json", "governance", "check")
+	if strings.Contains(outGov, `"name": "mcp_shadowed_mcp-filesystem",
+            "ok": false`) || strings.Contains(outGov, `"name": "sidecar",
+            "ok": false`) {
+		t.Errorf("governance should not false-fail for project-scope config_merge: %s", outGov)
+	}
+	if !contains(outGov, `"name": "mcp_shadowed_mcp-filesystem"`) {
+		t.Errorf("governance should include mcp_shadowed check: %s", outGov)
+	}
 	if out, code := runCLI(t, cfgPath, "--output", "json", "asset", "uninstall", "mcp-filesystem"); code != 0 {
 		t.Fatalf("uninstall exit=%d out=%s", code, out)
+	}
+	outGov, _ = runCLI(t, cfgPath, "--output", "json", "governance", "check")
+	if strings.Contains(outGov, `"name": "sidecar",
+            "ok": false`) {
+		t.Errorf("sidecar check failed after uninstall: %s", outGov)
 	}
 	if err := json.Unmarshal(mustRead(t, cfgFile), &doc); err != nil {
 		t.Fatalf("parse after uninstall: %v", err)

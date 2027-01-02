@@ -97,16 +97,28 @@ func (s *Service) IndexSource(sourceID, checkoutDir, revision, eolPolicy string)
 			rel, string(tags), string(domain.AssetAvailable)); err != nil {
 			return nil, err
 		}
-		// 版本不可变检查：同 (source, asset, version) 已有不同 revision → ASSET_VERSION_IMMUTABLE_VIOLATION
-		var existingRev string
-		err := tx.QueryRow(`SELECT revision FROM asset_versions WHERE source_id=? AND asset_id=? AND version=?`, sourceID, m.ID, m.Version).Scan(&existingRev)
-		if err == nil && existingRev != revision {
-			tx.Rollback()
-			return nil, errors.New(errors.CodeVersionImmutable, map[string]any{
-				"asset_id": m.ID, "version": m.Version, "revisions": []string{existingRev, revision},
-			})
-		}
-		if err == sql.ErrNoRows {
+		// 版本不可变检查：同 (source, asset, version) 的“内容”必须一致（按 content_hash + manifest_hash 比较）。
+		// 仓库产生新提交时 revision 会变化，但资产内容未变的版本属于幂等同步（不触发不可变违规）；
+		// 仅当内容变化时才返回 ASSET_VERSION_IMMUTABLE_VIOLATION。
+		var existingRev, existingHash, existingManifestHash string
+		err := tx.QueryRow(`SELECT revision, content_hash, COALESCE(manifest_hash,'') FROM asset_versions WHERE source_id=? AND asset_id=? AND version=?`, sourceID, m.ID, m.Version).Scan(&existingRev, &existingHash, &existingManifestHash)
+		if err == nil {
+			if existingHash != a.ContentHash || existingManifestHash != a.ManifestHash {
+				tx.Rollback()
+				return nil, errors.New(errors.CodeVersionImmutable, map[string]any{
+					"asset_id": m.ID, "version": m.Version, "revisions": []string{existingRev, revision},
+					"content_hash": []string{existingHash, a.ContentHash},
+				})
+			}
+			// 内容一致：幂等成功；刷新 revision/commit_sha 指向最新提交，避免旧提交被 GC 后无法安装/物化。
+			if existingRev != revision {
+				if _, uerr := tx.Exec(`UPDATE asset_versions SET revision=?, commit_sha=?, eol_policy=? WHERE source_id=? AND asset_id=? AND version=?`,
+					revision, revision, eolPolicy, sourceID, m.ID, m.Version); uerr != nil {
+					tx.Rollback()
+					return nil, uerr
+				}
+			}
+		} else if err == sql.ErrNoRows {
 			vid := fmt.Sprintf("%s:%s:%s", sourceID, m.ID, m.Version)
 			comp, _ := json.Marshal(m.Compatibility)
 			if _, err := tx.Exec(`INSERT INTO asset_versions
@@ -145,6 +157,8 @@ func (s *Service) List(query string) ([]*Record, error) {
 			COALESCE(v.version,''), COALESCE(v.revision,''), COALESCE(v.content_hash,''), COALESCE(v.eol_policy,'')
 		FROM assets a
 		LEFT JOIN asset_versions v ON v.source_id = a.source_id AND v.asset_id = a.id
+			AND v.id = (SELECT v2.id FROM asset_versions v2 WHERE v2.source_id = a.source_id AND v2.asset_id = a.id
+				ORDER BY v2.created_at DESC, v2.rowid DESC LIMIT 1)
 		WHERE lower(a.id) LIKE ? OR lower(a.name) LIKE ? OR lower(a.description) LIKE ? OR lower(a.tags) LIKE ?
 		ORDER BY a.id, a.source_id`, like, like, like, like)
 	if err != nil {
@@ -167,13 +181,16 @@ func (s *Service) List(query string) ([]*Record, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 跨来源同 ID 冲突标记（SRC-006）：同 ID 出现多次即 conflict
-	count := map[string]int{}
+	// 跨来源同 ID 冲突标记（SRC-006）：同一 ID 出现在多个不同来源才算冲突（同来源多版本历史不算）
+	sources := map[string]map[string]bool{}
 	for _, r := range out {
-		count[r.ID]++
+		if sources[r.ID] == nil {
+			sources[r.ID] = map[string]bool{}
+		}
+		sources[r.ID][r.SourceID] = true
 	}
 	for _, r := range out {
-		r.Conflict = count[r.ID] > 1
+		r.Conflict = len(sources[r.ID]) > 1
 	}
 	return out, nil
 }
@@ -184,6 +201,8 @@ func (s *Service) Get(id string) ([]*Record, error) {
 			COALESCE(v.version,''), COALESCE(v.revision,''), COALESCE(v.content_hash,''), COALESCE(v.eol_policy,'')
 		FROM assets a
 		LEFT JOIN asset_versions v ON v.source_id = a.source_id AND v.asset_id = a.id
+			AND v.id = (SELECT v2.id FROM asset_versions v2 WHERE v2.source_id = a.source_id AND v2.asset_id = a.id
+				ORDER BY v2.created_at DESC, v2.rowid DESC LIMIT 1)
 		WHERE a.id = ? ORDER BY a.source_id`, id)
 	if err != nil {
 		return nil, err

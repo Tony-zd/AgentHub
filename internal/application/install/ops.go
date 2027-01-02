@@ -321,6 +321,7 @@ func (s *Service) executeUpdate(res *UpdateResult, cur *InstallationView, files 
 			s.rollbackUpdate(cur.ID, opID, j, res, bakDir, backedUp, files, removed, err)
 			return res, err
 		}
+		pruneEmptyDirs(r.target, targetRoot)
 	}
 	if err := j.Append(journal.Entry{Step: "apply_done", StateBefore: string(domain.OpStaged), StateAfter: string(domain.OpApplied)}); err != nil {
 		s.revertUpdateInst(cur.ID)
@@ -410,7 +411,11 @@ func (s *Service) commitUpdate(cur *InstallationView, plan *Plan, opID string, o
 		"scope": plan.Scope, "placement": plan.Placement, "target_agent": plan.TargetAgent,
 		"files": plan.Files,
 	}
-	if err := writeSidecar(plan.TargetPath, sidecar); err != nil {
+	targets := make([]string, 0, len(plan.Files))
+	for _, f := range plan.Files {
+		targets = append(targets, f.TargetPath)
+	}
+	if err := writeSidecarFile(SidecarPathForFiles(plan.TargetPath, targets), sidecar); err != nil {
 		// 边车失败不回滚已完成更新；doctor 会报 SIDECAR_MISSING
 		_ = err
 	}
@@ -827,11 +832,19 @@ func (s *Service) expectedSidecarPath(instID, targetPath, targetAgent, placement
 		server := strings.TrimPrefix(rel, section+".")
 		return configSidecarPath(filepath.Dir(targetPath), server)
 	}
-	dir := targetPath
-	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
-		dir = filepath.Dir(dir)
+	// file_tree：边车在安装文件目标路径的公共目录（按资产目录隔离）
+	rows, qerr := s.DB.Query(`SELECT target_path FROM installation_files WHERE installation_id=?`, instID)
+	var targets []string
+	if qerr == nil {
+		for rows.Next() {
+			var t string
+			if rows.Scan(&t) == nil {
+				targets = append(targets, t)
+			}
+		}
+		rows.Close()
 	}
-	return filepath.Join(dir, ".agenthub-installation.json")
+	return SidecarPathForFiles(targetPath, targets)
 }
 
 func (s *Service) sidecarMissingForOp(opID string) bool {

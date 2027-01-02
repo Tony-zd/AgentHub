@@ -129,7 +129,7 @@ func TestFaultInjectionDatabaseRebuild(t *testing.T) {
 		t.Errorf("managed file must survive db loss: %v", err)
 	}
 	// 边车文件仍在，可作为重建输入
-	if _, err := os.Stat(filepath.Join(targetRoot, ".agenthub-installation.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(targetRoot, "skill-alpha", ".agenthub-installation.json")); err != nil {
 		t.Errorf("sidecar must exist for db rebuild: %v", err)
 	}
 }

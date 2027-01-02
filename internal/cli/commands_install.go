@@ -14,6 +14,7 @@ import (
 	"agenthub.dev/agenthub/internal/domain"
 	"agenthub.dev/agenthub/internal/errors"
 	"agenthub.dev/agenthub/internal/infrastructure/database"
+	"agenthub.dev/agenthub/internal/infrastructure/pathnorm"
 )
 
 // newAssetInstallCommands 返回 install/uninstall/rollback/update 命令（替换 stub）。
@@ -49,6 +50,15 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 			}
 			instTarget = targetID
 			projectPath := instProject
+			// scope=project：把 --project 解析为已登记项目 ID（installations.project_id 引用 projects.id）
+			projectID := ""
+			if instScope == string(domain.ScopeProject) {
+				pid, perr := resolveProjectID(db.DB, instProject)
+				if perr != nil {
+					return perr
+				}
+				projectID = pid
+			}
 
 			// MCP 资产：placement=config_merge（07 §5），合并写入 Agent 配置文件
 			typ, terr := assetTypeOf(db.DB, assetID, instSource)
@@ -66,7 +76,7 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 				}
 				res, ierr := svc.InstallConfig(install.ConfigInstallOptions{
 					SourceID: instSource, AssetID: assetID, Version: instVersion,
-					TargetAgent: instTarget, Scope: instScope, ProjectID: instProject,
+					TargetAgent: instTarget, Scope: instScope, ProjectID: projectID,
 					ConfigPath: cfgPath, ConfigFormat: mcpFormat, ConfigSection: mcpSection,
 					DryRun: instDryRun,
 				})
@@ -84,22 +94,24 @@ func newAssetInstallCommands(app *App) []*cobra.Command {
 				return nil
 			}
 
-			targetRoot, _, err := adapter.PlanInstall(assetID, instScope, projectPath)
+			skillsRoot, _, err := adapter.PlanInstall(assetID, instScope, projectPath)
 			if err != nil {
 				return err
 			}
-			// 测试/自定义：--target-path 显式覆盖目标根
+			// 测试/自定义：--target-path 显式覆盖平台技能根
 			if p, _ := cmd.Flags().GetString("target-path"); p != "" {
-				targetRoot = p
-				_ = os.MkdirAll(targetRoot, 0o755)
+				skillsRoot = p
 			}
+			// installations.target_path 语义 = 该资产的安装根目录（<技能根>/<assetID>）：
+			// 避免同一平台根下多个资产安装时命中 ux_installation_active 唯一索引，也让锁/边车按资产隔离。
+			targetRoot := filepath.Join(skillsRoot, assetID)
 			files, err := collectAssetFiles(db.DB, assetID, instSource, targetRoot)
 			if err != nil {
 				return err
 			}
 			opt := install.Options{
 				SourceID: instSource, AssetID: assetID, Version: instVersion,
-				TargetAgent: instTarget, Scope: instScope, ProjectID: instProject,
+				TargetAgent: instTarget, Scope: instScope, ProjectID: projectID,
 				TargetPath: targetRoot, DryRun: instDryRun,
 				ForceTakeOwnership: instForce, Files: files,
 			}
@@ -332,6 +344,46 @@ func resolveTarget(cfg *config.Config, target string) (*agent.Adapter, string, e
 	return nil, "", errors.New(errors.CodeEnvUnavailable, map[string]any{"agent": "auto", "checked_agents": notes})
 }
 
+// resolveProjectID 把 --project（项目路径或已登记项目 ID）解析为 projects.id。
+// installations.project_id 的语义是已登记项目 ID（治理的 project_declaration 检查按它关联）；
+// 未登记时明确报错并给出 project add 提示，而不是把路径写进 project_id。
+func resolveProjectID(db *sql.DB, projectRef string) (string, error) {
+	ref := strings.TrimSpace(projectRef)
+	if ref == "" {
+		return "", errors.New(errors.CodeUsageInvalidArgument, map[string]any{"arg": "project", "value": ""})
+	}
+	var pid string
+	if err := db.QueryRow(`SELECT id FROM projects WHERE id=?`, ref).Scan(&pid); err == nil {
+		return pid, nil
+	}
+	canon := ref
+	if c, cerr := pathnorm.Canonical(ref); cerr == nil {
+		canon = c
+	}
+	want, _ := pathnorm.Casefold(canon)
+	rows, err := db.Query(`SELECT id, path FROM projects`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, p string
+		if rows.Scan(&id, &p) != nil {
+			continue
+		}
+		pc := p
+		if c, cerr := pathnorm.Canonical(p); cerr == nil {
+			pc = c
+		}
+		k, _ := pathnorm.Casefold(pc)
+		if k == want || strings.EqualFold(strings.TrimRight(p, `\/`), strings.TrimRight(canon, `\/`)) {
+			return id, nil
+		}
+	}
+	return "", errors.Newf(errors.CodeUsageInvalidArgument, map[string]any{"arg": "project", "value": projectRef},
+		"project %q is not registered; run 'agenthub project add %s' first", projectRef, projectRef)
+}
+
 // checkTrust 实施 trust 判定表（10 §4.1）：解析 asset 所在 source，检查 trust。
 func checkTrust(app *App, cfg *config.Config, db *database.DB, sourceID, assetID string) error {
 	// 若未指定 source，从资产索引里查该资产的所有来源
@@ -395,12 +447,12 @@ func collectAssetFiles(db *sql.DB, assetID, sourceID, targetRoot string) ([]inst
 		if err != nil {
 			return nil
 		}
-		// 目标相对路径 = 资产 id 目录 + 资产内相对路径（skills/<asset-id>/...）
-		relSlash := filepath.ToSlash(filepath.Join(assetID, rel))
+		// 目标相对路径 = 资产内相对路径（targetRoot 已是该资产的安装根 <skillsRoot>/<assetID>）
+		relSlash := filepath.ToSlash(rel)
 		files = append(files, install.FileSpec{
 			RelPath:    relSlash,
 			SourcePath: p,
-			TargetPath: filepath.Join(targetRoot, relSlash),
+			TargetPath: filepath.Join(targetRoot, filepath.FromSlash(relSlash)),
 		})
 		return nil
 	})

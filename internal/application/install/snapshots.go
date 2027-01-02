@@ -210,7 +210,7 @@ func (s *Service) materializeVersionFiles(sourceID, assetID, version, revision, 
 		if rerr != nil {
 			return rerr
 		}
-		relSlash := filepath.ToSlash(filepath.Join(assetID, rel))
+		relSlash := filepath.ToSlash(rel)
 		files = append(files, FileSpec{
 			RelPath:    relSlash,
 			SourcePath: p,

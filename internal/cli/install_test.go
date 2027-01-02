@@ -67,7 +67,7 @@ func TestInstallDryRunAndInstall(t *testing.T) {
 		t.Errorf("installed file missing: %v", err)
 	}
 	// 边车文件存在
-	if _, err := os.Stat(filepath.Join(targetRoot, ".agenthub-installation.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(targetRoot, "skill-alpha", ".agenthub-installation.json")); err != nil {
 		t.Errorf("sidecar missing: %v", err)
 	}
 	// 安装记录

@@ -3,6 +3,7 @@ package install
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,6 +57,9 @@ func (s *Service) ListInstallations() ([]*InstallationView, error) {
 //   - managed_clean：created 删除，overwritten 还原备份
 //   - managed_modified：默认拒绝静默删除，需 --confirm
 //   - missing/conflict/released/unmanaged：按规则处理
+//
+// 安全检查（漂移判定）在建 Operation 之前完成：被安全策略拒绝时直接返回 SECURITY_BLOCKED，
+// 不留下 status=planned 的残留 Operation。
 func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 	// 找该资产的 installed 安装
 	var instID, targetPath string
@@ -69,6 +73,62 @@ func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 		return nil, lerr
 	}
 	defer lockRelease()
+
+	// 查文件清单（只读）
+	rows, err := s.DB.Query(`SELECT relative_path, target_path, installed_sha256, write_mode, IFNULL(backup_ref,''), ownership_status FROM installation_files WHERE installation_id=?`, instID)
+	if err != nil {
+		return nil, err
+	}
+	type fileRow struct{ rel, target, installedHash, writeMode, backupRef, own string }
+	var files []fileRow
+	for rows.Next() {
+		var f fileRow
+		if err := rows.Scan(&f.rel, &f.target, &f.installedHash, &f.writeMode, &f.backupRef, &f.own); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	rows.Close()
+
+	// 漂移检测 + 策略判定（写操作前完成，避免半途拒绝/残留未完成 Operation）
+	type decision struct {
+		row      fileRow
+		action   string // delete | restore | release
+		observed string
+	}
+	var decisions []decision
+	for _, f := range files {
+		if f.own == string(domain.OwnReleased) || f.own == string(domain.OwnUnmanaged) {
+			decisions = append(decisions, decision{f, "release", ""})
+			continue
+		}
+		cur, rerr := os.ReadFile(f.target)
+		if rerr != nil {
+			if os.IsNotExist(rerr) {
+				decisions = append(decisions, decision{f, "missing", ""})
+				continue
+			}
+			return nil, rerr
+		}
+		observed := sha256Hex(cur)
+		if observed != f.installedHash {
+			// managed_modified：默认拒绝（06 §6）；拒绝时不创建 Operation
+			if !confirm {
+				_, _ = s.DB.Exec(`UPDATE installation_files SET ownership_status='managed_modified', observed_sha256=? WHERE installation_id=? AND relative_path=?`, observed, instID, f.rel)
+				return nil, errors.New(errors.CodeSecurityBlocked, map[string]any{"policy": "modified_file_protection", "source_id": instID})
+			}
+			decisions = append(decisions, decision{f, "release", observed})
+			continue
+		}
+		if f.writeMode == string(domain.WriteOverwritten) && f.backupRef != "" {
+			decisions = append(decisions, decision{f, "restore", observed})
+		} else {
+			decisions = append(decisions, decision{f, "delete", observed})
+		}
+	}
+
+	// 决策完成后再落库 Operation 与 journal
 	j, err := journal.Open(s.Cfg.ResolvedPaths().Operations, opID)
 	if err != nil {
 		return nil, err
@@ -82,61 +142,6 @@ func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 	}
 	res := &PlanResult{OperationID: opID, State: string(domain.OpPlanned)}
 
-	// 查文件清单
-	rows, err := s.DB.Query(`SELECT relative_path, target_path, installed_sha256, write_mode, IFNULL(backup_ref,''), ownership_status FROM installation_files WHERE installation_id=?`, instID)
-	if err != nil {
-		return res, err
-	}
-	type fileRow struct{ rel, target, installedHash, writeMode, backupRef, own string }
-	var files []fileRow
-	for rows.Next() {
-		var f fileRow
-		if err := rows.Scan(&f.rel, &f.target, &f.installedHash, &f.writeMode, &f.backupRef, &f.own); err != nil {
-			rows.Close()
-			return res, err
-		}
-		files = append(files, f)
-	}
-	rows.Close()
-
-	// 漂移检测 + 策略判定（在写操作前完成，避免半途拒绝）
-	type decision struct {
-		row      fileRow
-		action   string // delete | restore | release
-		observed string
-	}
-	var decisions []decision
-	for _, f := range files {
-		if f.own == string(domain.OwnReleased) || f.own == string(domain.OwnUnmanaged) {
-			decisions = append(decisions, decision{f, "release", ""})
-			continue
-		}
-		cur, err := os.ReadFile(f.target)
-		if err != nil {
-			if os.IsNotExist(err) {
-				decisions = append(decisions, decision{f, "missing", ""})
-				continue
-			}
-			return res, err
-		}
-		observed := sha256Hex(cur)
-		if observed != f.installedHash {
-			// managed_modified：默认拒绝（06 §6）
-			if !confirm {
-				// 标记 modified 到 DB，然后拒绝
-				_, _ = s.DB.Exec(`UPDATE installation_files SET ownership_status='managed_modified', observed_sha256=? WHERE installation_id=? AND relative_path=?`, observed, instID, f.rel)
-				return res, errors.New(errors.CodeSecurityBlocked, map[string]any{"policy": "modified_file_protection", "source_id": instID})
-			}
-			decisions = append(decisions, decision{f, "release", observed})
-			continue
-		}
-		if f.writeMode == string(domain.WriteOverwritten) && f.backupRef != "" {
-			decisions = append(decisions, decision{f, "restore", observed})
-		} else {
-			decisions = append(decisions, decision{f, "delete", observed})
-		}
-	}
-
 	// 执行
 	_ = j.Append(journal.Entry{Step: "uninstall_plan", StateBefore: "", StateAfter: string(domain.OpStaged), Payload: map[string]any{"files": len(files)}})
 	s.setOpStatus(opID, domain.OpStaged)
@@ -149,11 +154,11 @@ func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 		switch d.action {
 		case "delete":
 			if err := os.Remove(d.row.target); err != nil && !os.IsNotExist(err) {
-				// 只删清单内文件；不删目录（避免误伤用户其他文件）
 				s.setOpStatus(opID, domain.OpRecoveryRequired)
 				res.State = string(domain.OpRecoveryRequired)
 				return res, errors.Wrap(errors.CodeInstallFailed, map[string]any{"operation_id": opID, "step": "uninstall"}, err)
 			}
+			pruneEmptyDirs(d.row.target, targetPath)
 			_, _ = s.DB.Exec(`UPDATE installation_files SET ownership_status='released' WHERE installation_id=? AND relative_path=?`, instID, d.row.rel)
 		case "restore":
 			if err := s.restoreBackup(d.row.backupRef, d.row.target); err != nil {
@@ -166,6 +171,15 @@ func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 			_, _ = s.DB.Exec(`UPDATE installation_files SET ownership_status=?, observed_sha256=? WHERE installation_id=? AND relative_path=?`, string(domain.OwnReleased), nullStr(d.observed), instID, d.row.rel)
 		}
 	}
+	// 清理本安装的边车（file_tree 边车位于安装文件公共目录；只删属于本 installation 的边车）
+	targets := make([]string, 0, len(files))
+	for _, f := range files {
+		targets = append(targets, f.target)
+	}
+	sidecarPath := SidecarPathForFiles(targetPath, targets)
+	removeSidecarForInstallation(sidecarPath, instID)
+	// 边车删除后再清理空的资产目录（止于其父级技能根，不删技能根）
+	pruneEmptyDirs(sidecarPath, filepath.Dir(targetPath))
 	_, _ = s.DB.Exec(`UPDATE installations SET status='rolled_back' WHERE id=?`, instID)
 	_, _ = s.DB.Exec(`UPDATE installations SET status='broken' WHERE id=?`, instID)
 	_, _ = s.DB.Exec(`DELETE FROM installation_files WHERE installation_id=? AND ownership_status IN ('released','unmanaged')`, instID)
@@ -175,6 +189,22 @@ func (s *Service) Uninstall(assetID string, confirm bool) (*PlanResult, error) {
 	s.finishOp(opID, domain.OpCommitted, "")
 	res.State = string(domain.OpCommitted)
 	return res, nil
+}
+
+// removeSidecarForInstallation 删除属于指定 installation 的边车文件（先解除只读属性；内容不属于本安装则保留）。
+func removeSidecarForInstallation(sidecarPath, instID string) {
+	b, err := os.ReadFile(sidecarPath)
+	if err != nil {
+		return
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) == nil {
+		if id, _ := m["installation_id"].(string); id != "" && id != instID {
+			return
+		}
+	}
+	_ = os.Chmod(sidecarPath, 0o644)
+	_ = os.Remove(sidecarPath)
 }
 
 // restoreBackup 从备份还原被覆盖的旧文件（新 ops/<op>/<rel> 与旧 backups/<op>/<rel> 均兼容）。
